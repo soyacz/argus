@@ -56,7 +56,7 @@ frame that tells two stalls apart at token 855 to 929.
 | | A. One normalizer per event type | B. Fingerprint, then embedding | C. One scrub pass, embedding only |
 |---|---|---|---|
 | A duplicate is | distance below 0.05 | equal fingerprint and distance below 0.05 | distance below 0.05 |
-| 24 stalls of run `9ffdb400` | 1 group | 9 groups, none mixes two holders | 1 group |
+| 24 stalls of run `9ffdb400` | 1 group | 7 groups, none mixes two holders | 1 group |
 | Distinct backtraces stay apart | no: each type needs a rule that names its deciding frame | yes, for every trace format | no |
 | Time per event | not measured | 0.4 ms mean, 1.4 ms for 62,512 characters | 1.9 ms: the scrub reads every frame line |
 | Code | one normalizer for each of the 11 classes in the samples, and one more for each new class | about 120 lines in the prototype, against 239 today | one pattern, about 40 lines |
@@ -65,7 +65,7 @@ frame that tells two stalls apart at token 855 to 929.
 A and C fail on the data. With the holder inside the window, at token 147 to
 167, all 169 pairs of stalls with different holders are still at a distance
 of 0.0039 to 0.0225. Two stalls with one holder and different frame lists are
-as near as 0.0002. No threshold separates them. B is the design.
+0.0027 to 0.0074 apart. No threshold separates them. B is the design.
 
 ### Normalizer
 
@@ -91,28 +91,39 @@ flowchart TD
   crashing thread.
 - A frame name is the qualified function name. Template arguments, call
   arguments, addresses, files and line numbers are not part of it.
-- One list names the frames that say nothing about the failure: the trace
-  capture, the scheduler loop and the thread start. The fingerprint and the
-  text leave them out, so one failure has one fingerprint on every node and
-  on every shard, shard 0 included.
+- One list names the frames that say nothing about the failure. The
+  fingerprint and the text leave them out, so one failure has one fingerprint
+  on every node and on every shard, shard 0 included. The list serves every
+  event type.
+
+  | Frames | Names |
+  |---|---|
+  | Trace capture | `seastar::backtrace`, `seastar::current_backtrace*`, `seastar::current_tasktrace`, the stall detector, the large allocation warning |
+  | Scheduler loop | `seastar::reactor::*` |
+  | Thread start | `seastar::smp::*`, `seastar::app_template::*`, `seastar::posix_thread::*`, `start_thread`, `thread_start`, `clone`, `main`, `scylla_main`, `__libc_start_main`, `_start` |
+  | Signal raise | `__pthread_kill_implementation`, `raise` |
+  | Standard library | `std::*` |
 - The scrub is one compiled pattern of named alternatives: id, timestamp,
   node name, IP address, memory address, process, shard, path, long hex
   value, number. The engine consumes each character once, so no rule reads
   the output of another rule. The order of the alternatives is the only
   precedence.
 - The text holds the class, the subtype, the scrubbed body cut at a fixed
-  length, then the frame names. A stall takes 189 to 333 tokens, and its
-  holder sits at token 147 to 167.
+  length, then the frame names. A stall takes 189 to 335 tokens, and its
+  holder sits before token 170.
 - The similar events of a duplicate come from the vector of its original,
   which has the same frames.
 
-Prototype results, on 104 messages:
+Prototype results, on 93 messages: the 24 stalls and the 7 coredumps of run
+`9ffdb400`, and 62 messages of 8 other runs.
 
 | Check | Result |
 |---|---|
-| 24 stalls of run `9ffdb400` | 9 groups. One group spans two nodes |
-| Pairs of one run with equal fingerprint and frames | 57 pairs, largest distance 0.0292 |
-| 62 messages of 8 other runs | today 48 groups, of which 9 merges join different frame lists (6 `OVERSIZED_ALLOCATION`, 1 `REACTOR_STALLED`, 2 `DisruptionEvent`). The design gives 54 groups |
+| All 93 messages | today 56 groups. The design gives 65 |
+| 24 stalls of run `9ffdb400` | 7 groups for 4 holders. Three groups span two nodes |
+| 7 coredumps of run `9ffdb400` | 5 groups. The 2 events with a stack are one crash and one group, at a distance of 0.0483 |
+| Pairs of one run with equal fingerprint and frames | 67 pairs, largest distance 0.0483 |
+| 62 messages of 8 other runs | today 48 groups, of which 5 merges join different frame lists (2 `OVERSIZED_ALLOCATION`, 1 `REACTOR_STALLED`, 2 `DisruptionEvent`). The design gives 53 groups |
 
 | Condition | Behavior |
 |---|---|
@@ -177,9 +188,9 @@ def is_duplicate(event: EmbeddedEvent, original: EmbeddedEvent) -> bool: ...
 | Risk | Response |
 |---|---|
 | A run gets more originals, so more embedding rows, more summaries, and more Zeus triage items. A reactor stall rarely repeats its exact stack | The summary backlog limit and the Zeus lookup limit bound the cost. The intent asks that distinct backtraces stay apart |
-| Before the migration, a lookup compares a new vector with stored vectors of the old text. The nearest stored vector belongs to the same event or fingerprint for 50 of 62 samples | Run the migration script right after the deploy |
+| Before the migration, a lookup compares a new vector with stored vectors of the old text. The nearest stored vector belongs to the same event or fingerprint for 52 of 62 samples | Run the migration script right after the deploy |
 | Two builds inline differently, so one failure has two fingerprints across runs | The fingerprint is compared only inside one run |
-| A coredump event without a backtrace has no frames. Run `9ffdb400` has 5 | The distance decides, as it does today |
+| A coredump event without a backtrace has no frames. Run `9ffdb400` has 5. Two of them, from different nodes and nemeses, are 0.0450 apart with the new text and form one group. Today they are 0.0687 apart | The plan sets what keeps two events without frames apart, and tests this pair |
 
 ## Deferred work
 
@@ -188,9 +199,13 @@ def is_duplicate(event: EmbeddedEvent, original: EmbeddedEvent) -> bool: ...
 
 ## Decisions
 
-- The fingerprint covers every frame of the trace. The 24 stalls give 9
-  groups for 4 holders, because one holder releases through several call
-  paths, and each path is a distinct backtrace. (open)
+- The fingerprint covers every frame of the trace, for every event type.
+  The 24 stalls give 7 groups for 4 holders, because one holder releases
+  through several call paths, and each path is a distinct backtrace. Zeus
+  triage decides if two events belong to one failure. The investigation of a
+  repeat in another call path or another nemesis is short, because it
+  reproduces the same problem, and it can add details to the same issue.
+  (spec)
 - The distance check stays after the fingerprint. Events with equal frames
   and a different error text stay apart, and an event without frames has no
   other signal. (spec)
