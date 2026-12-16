@@ -71,7 +71,7 @@ These commands write. Show the user what you will send and get a yes before
 each call:
 
 - `argus comment submit|update|delete`
-- `argus issue add`
+- `argus issue add|remove`
 - `argus planner create|update|delete`
 - `argus view create|update|delete`
 - `argus test execute` (always run with `--dry-run` first and show the

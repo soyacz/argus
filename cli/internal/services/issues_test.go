@@ -87,3 +87,170 @@ func TestIssueService_Links_RejectedKey(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "Not an issue key: 'SCT1234'")
 }
+
+// runIssuesPayload is the /issues/get response for run-1: one GitHub issue and
+// one Jira issue.
+const runIssuesPayload = `[
+	{"id": "gh-1", "issue_id": "gh-1", "run_id": "run-1", "subtype": "github",
+	 "owner": "scylladb", "repo": "scylladb", "number": 42, "url": "https://github.com/scylladb/scylladb/issues/42"},
+	{"id": "jira-1", "issue_id": "jira-1", "run_id": "run-1", "subtype": "jira",
+	 "key": "SCT-1234", "permalink": "https://scylladb.atlassian.net/browse/SCT-1234",
+	 "url": "https://example.com/jira-url-field"}
+]`
+
+// newRemoveMux serves runIssuesPayload for run-1 and records the body of each
+// delete request in deletes.
+func newRemoveMux(t *testing.T, deletes *[]map[string]string) *http.ServeMux {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/issues/get", func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "run_id", r.URL.Query().Get("filterKey"))
+		assert.Equal(t, "run-1", r.URL.Query().Get("id"))
+		jsonOK(t, w, json.RawMessage(runIssuesPayload))
+	})
+	mux.HandleFunc("/api/v1/issues/delete", func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodPost, r.Method)
+		var body map[string]string
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		*deletes = append(*deletes, body)
+		jsonOK(t, w, map[string]string{"deleted": body["issue_id"]})
+	})
+	return mux
+}
+
+func TestIssueService_Remove(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		issueURL string
+		issueID  string
+	}{
+		{name: "jira permalink", issueURL: "https://scylladb.atlassian.net/browse/SCT-1234", issueID: "jira-1"},
+		{name: "github url", issueURL: "https://github.com/scylladb/scylladb/issues/42", issueID: "gh-1"},
+		{name: "trailing slash", issueURL: "https://github.com/scylladb/scylladb/issues/42/", issueID: "gh-1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var deletes []map[string]string
+			svc := newIssueSvc(t, newRemoveMux(t, &deletes))
+
+			results, err := svc.Remove(context.Background(), "run-1", tt.issueURL)
+
+			require.NoError(t, err)
+			assert.Equal(t, []map[string]string{{"issue_id": tt.issueID, "run_id": "run-1"}}, deletes)
+			require.Len(t, results, 1)
+			assert.JSONEq(t, `{"deleted": "`+tt.issueID+`"}`, string(results[0]))
+		})
+	}
+}
+
+func TestIssueService_Remove_NotLinked(t *testing.T) {
+	t.Parallel()
+	var deletes []map[string]string
+	svc := newIssueSvc(t, newRemoveMux(t, &deletes))
+
+	_, err := svc.Remove(context.Background(), "run-1", "https://scylladb.atlassian.net/browse/SCT-9")
+
+	require.EqualError(t, err, "issue https://scylladb.atlassian.net/browse/SCT-9 is not linked to run run-1")
+	assert.Empty(t, deletes)
+}
+
+func TestIssueService_Remove_EmptyURL(t *testing.T) {
+	t.Parallel()
+	for _, issueURL := range []string{"", " ", "/"} {
+		var deletes []map[string]string
+		svc := newIssueSvc(t, newRemoveMux(t, &deletes))
+
+		_, err := svc.Remove(context.Background(), "run-1", issueURL)
+
+		require.EqualError(t, err, "the issue URL is empty")
+		assert.Empty(t, deletes)
+	}
+}
+
+func TestIssueService_Remove_MatchesTheFieldOfTheSubtype(t *testing.T) {
+	t.Parallel()
+	var deletes []map[string]string
+	svc := newIssueSvc(t, newRemoveMux(t, &deletes))
+
+	_, err := svc.Remove(context.Background(), "run-1", "https://example.com/jira-url-field")
+
+	require.Error(t, err)
+	assert.Empty(t, deletes)
+}
+
+func TestIssueService_Remove_DeleteFails(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/issues/get", func(w http.ResponseWriter, _ *http.Request) {
+		jsonOK(t, w, json.RawMessage(runIssuesPayload))
+	})
+	mux.HandleFunc("/api/v1/issues/delete", func(w http.ResponseWriter, _ *http.Request) {
+		jsonErr(t, w, "delete failed")
+	})
+
+	_, err := newIssueSvc(t, mux).Remove(context.Background(), "run-1", "https://github.com/scylladb/scylladb/issues/42")
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "delete failed")
+}
+
+func TestIssueService_Remove_PartialFailureKeepsResults(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/issues/get", func(w http.ResponseWriter, _ *http.Request) {
+		jsonOK(t, w, json.RawMessage(`[
+			{"issue_id": "gh-1", "subtype": "github", "url": "https://github.com/scylladb/scylladb/issues/42"},
+			{"issue_id": "gh-2", "subtype": "github", "url": "https://github.com/scylladb/scylladb/issues/42/"}
+		]`))
+	})
+	mux.HandleFunc("/api/v1/issues/delete", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		if body["issue_id"] == "gh-2" {
+			jsonErr(t, w, "delete failed")
+			return
+		}
+		jsonOK(t, w, map[string]string{"deleted": body["issue_id"]})
+	})
+
+	results, err := newIssueSvc(t, mux).Remove(context.Background(), "run-1", "https://github.com/scylladb/scylladb/issues/42")
+
+	require.Error(t, err)
+	require.Len(t, results, 1)
+	assert.JSONEq(t, `{"deleted": "gh-1"}`, string(results[0]))
+}
+
+func TestIssueService_Remove_EventLinks(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/issues/get", func(w http.ResponseWriter, _ *http.Request) {
+		jsonOK(t, w, json.RawMessage(`[
+			{"issue_id": "jira-1", "run_id": "run-1", "event_id": "event-1", "subtype": "jira",
+			 "permalink": "https://scylladb.atlassian.net/browse/SCT-1234"},
+			{"issue_id": "jira-1", "run_id": "run-1", "event_id": "event-2", "subtype": "jira",
+			 "permalink": "https://scylladb.atlassian.net/browse/SCT-1234"},
+			{"issue_id": "jira-2", "run_id": "run-1", "event_id": null, "subtype": "jira",
+			 "permalink": "https://scylladb.atlassian.net/browse/SCT-1234"},
+			{"issue_id": "gh-1", "run_id": "run-1", "event_id": "event-1", "subtype": "github",
+			 "url": "https://github.com/scylladb/scylladb/issues/42"}
+		]`))
+	})
+	var deletes []map[string]string
+	mux.HandleFunc("/api/v1/issues/delete", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		deletes = append(deletes, body)
+		jsonOK(t, w, map[string]string{"deleted": body["issue_id"]})
+	})
+
+	results, err := newIssueSvc(t, mux).Remove(context.Background(), "run-1", "https://scylladb.atlassian.net/browse/SCT-1234")
+
+	require.NoError(t, err)
+	assert.Equal(t, []map[string]string{
+		{"issue_id": "jira-1", "run_id": "run-1"},
+		{"issue_id": "jira-2", "run_id": "run-1"},
+	}, deletes)
+	assert.Len(t, results, 2)
+}

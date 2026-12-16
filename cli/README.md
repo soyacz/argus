@@ -354,6 +354,16 @@ argus issue runs SCT-1234 --raw    # the issue and every link field, as returned
 
 Each run carries `id`, `test`, `build_id`, `build_number`, `version` (the Scylla version, or the product version when the run reports none), `status`, `start_time` and `argus_url`, the link to the run page. The key may be given in any case. A key that Argus holds no runs for prints an empty list and exits 0. A value that is not an issue key, such as `SCT1234`, is an error.
 
+## Remove an issue from a run
+
+Remove an issue from a test run and from every SCT event of that run it is attached to:
+
+```bash
+argus issue remove --run-id <run-id> --issue-url https://scylladb.atlassian.net/browse/SCT-1234
+```
+
+Give the issue URL that `argus issue list --run-id <run-id>` shows. The command prints the response of each removed link. It exits with an error when the issue is not linked to the run.
+
 ## Compare generic results across a release
 
 List the generic result table names of a release, then read one table across every test of that release:

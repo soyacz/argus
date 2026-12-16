@@ -42,6 +42,7 @@ const (
 	IssuesGet               = "/api/v1/issues/get"                   // GET  – list issues (filterKey, id query params)
 	TestRunEventIssueSubmit = "/api/v1/test/%s/run/%s/issues/event/%s/submit"
 	IssueLinks              = "/api/v1/issues/%s/links" // GET  – the issue and the runs linked to it (issue key)
+	IssueDelete             = "/api/v1/issues/delete"   // POST – remove the link between an issue and a run (issue_id, run_id)
 
 	// Pytest result routes
 	TestRunPytestResults = "/api/v1/run/%s/pytest/results"        // GET  – pytest results for a run (run_id)

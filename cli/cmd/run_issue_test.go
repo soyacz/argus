@@ -11,6 +11,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/scylladb/argus/cli/internal/api"
 	"github.com/scylladb/argus/cli/internal/output"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -132,4 +133,68 @@ func TestIssueRunsCmd_RawTextShowsNulls(t *testing.T) {
 
 	assert.Regexp(t, `│ issue\s+│ null\s+│`, out)
 	assert.Regexp(t, `│ links\s+│ \[\]\s+│`, out)
+}
+
+func TestIssueRemoveCmd(t *testing.T) {
+	assert.Contains(t, issueCmd.Commands(), issueRemoveCmd)
+	for _, name := range []string{"run-id", "issue-url"} {
+		flag := issueRemoveCmd.Flags().Lookup(name)
+		require.NotNil(t, flag, "issue remove is missing the --%s flag", name)
+		assert.Equal(t, []string{"true"}, flag.Annotations[cobra.BashCompOneRequiredFlag])
+	}
+}
+
+// runIssueRemove executes `issue remove` against a stub API that links one
+// Jira issue to run-1. It returns the output, the request paths and the error.
+func runIssueRemove(t *testing.T, issueURL string) (string, []string, error) {
+	t.Helper()
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		payload := `{"deleted": "jira-1"}`
+		if r.URL.Path == "/api/v1/issues/get" {
+			payload = `[{"issue_id": "jira-1", "run_id": "run-1", "subtype": "jira", "key": "SCT-1234",
+				"permalink": "https://scylladb.atlassian.net/browse/SCT-1234"}]`
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status": "ok", "response": ` + payload + `}`))
+	}))
+	t.Cleanup(srv.Close)
+	client, err := api.New(srv.URL, api.WithHTTPClient(srv.Client()))
+	require.NoError(t, err)
+
+	var buf bytes.Buffer
+	ctx := contextWithLogger(context.Background(), zerolog.Nop())
+	ctx = contextWithAPIClient(ctx, client)
+	ctx = contextWithOutputter(ctx, output.New(&buf, false))
+	issueRemoveCmd.SetContext(ctx)
+	require.NoError(t, issueRemoveCmd.Flags().Set("run-id", "run-1"))
+	require.NoError(t, issueRemoveCmd.Flags().Set("issue-url", issueURL))
+	t.Cleanup(func() {
+		for _, name := range []string{"run-id", "issue-url"} {
+			flag := issueRemoveCmd.Flags().Lookup(name)
+			_ = flag.Value.Set("")
+			flag.Changed = false
+		}
+		issueRemoveCmd.SetContext(context.Background())
+	})
+
+	err = issueRemoveCmd.RunE(issueRemoveCmd, nil)
+	return buf.String(), paths, err
+}
+
+func TestIssueRemoveCmd_RemovesTheLink(t *testing.T) {
+	out, paths, err := runIssueRemove(t, "https://scylladb.atlassian.net/browse/SCT-1234")
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"/api/v1/issues/get", "/api/v1/issues/delete"}, paths)
+	assert.JSONEq(t, `[{"deleted": "jira-1"}]`, out)
+}
+
+func TestIssueRemoveCmd_NotLinked(t *testing.T) {
+	out, paths, err := runIssueRemove(t, "https://scylladb.atlassian.net/browse/SCT-9")
+
+	require.EqualError(t, err, "issue https://scylladb.atlassian.net/browse/SCT-9 is not linked to run run-1")
+	assert.Equal(t, []string{"/api/v1/issues/get"}, paths)
+	assert.Empty(t, out)
 }

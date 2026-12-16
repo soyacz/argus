@@ -85,6 +85,44 @@ func issueSubmitRoute(testID, runID, eventID string) string {
 }
 
 // ---------------------------------------------------------------------------
+// Subcommand: issue remove
+// ---------------------------------------------------------------------------
+
+var issueRemoveCmd = &cobra.Command{
+	Use:   "remove",
+	Short: "Remove an issue from a test run and its events",
+	Long: `Remove an issue (GitHub or Jira) from a test run and from every SCT event of
+that run it is attached to.
+
+The issue URL must match the URL that "argus issue list --run-id" shows for
+the issue. The command fails when the issue is not linked to the run. When a
+delete fails, the command prints the links it already removed.`,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		cmd.SilenceUsage = true
+		ctx := cmd.Context()
+		client := APIClientFrom(ctx)
+		out := OutputterFrom(ctx)
+		log := logging.For(LoggerFrom(ctx), "issue-remove")
+
+		runID, _ := cmd.Flags().GetString("run-id")
+		issueURL, _ := cmd.Flags().GetString("issue-url")
+		log.Debug().Str("run_id", runID).Str("issue_url", issueURL).Msg("removing issue link")
+
+		results, err := services.NewIssueService(client).Remove(ctx, runID, issueURL)
+		if err != nil {
+			log.Error().Err(err).Str("run_id", runID).Str("issue_url", issueURL).Msg("failed to remove issue link")
+			if len(results) > 0 {
+				return errors.Join(out.Write(results), err)
+			}
+			return err
+		}
+
+		log.Info().Str("run_id", runID).Str("issue_url", issueURL).Msg("issue link removed successfully")
+		return out.Write(results)
+	},
+}
+
+// ---------------------------------------------------------------------------
 // Subcommand: run issue list
 // ---------------------------------------------------------------------------
 
@@ -221,6 +259,11 @@ func init() {
 	_ = issueAddCmd.MarkFlagRequired("run-id")
 	_ = issueAddCmd.MarkFlagRequired("issue-url")
 
+	issueRemoveCmd.Flags().String("run-id", "", "Run UUID (required)")
+	issueRemoveCmd.Flags().String("issue-url", "", "URL of the linked issue (required)")
+	_ = issueRemoveCmd.MarkFlagRequired("run-id")
+	_ = issueRemoveCmd.MarkFlagRequired("issue-url")
+
 	issueListCmd.Flags().String("run-id", "", "Filter by run UUID")
 	issueListCmd.Flags().String("release-id", "", "Filter by release UUID")
 	issueListCmd.Flags().String("group-id", "", "Filter by group UUID")
@@ -231,6 +274,6 @@ func init() {
 
 	issueRunsCmd.Flags().Bool("raw", false, "Emit the issue and its links as returned by the API")
 
-	issueCmd.AddCommand(issueAddCmd, issueListCmd, issueRunsCmd)
+	issueCmd.AddCommand(issueAddCmd, issueRemoveCmd, issueListCmd, issueRunsCmd)
 	rootCmd.AddCommand(issueCmd)
 }
