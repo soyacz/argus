@@ -47,3 +47,9 @@ async def stored_embedding(run_id: UUID, severity: str, ts: datetime) -> list[fl
 
 async def queued(run_id: UUID) -> list[tuple[str, datetime]]:
     return [(row.severity, row.ts) for row in await SCTUnprocessedEvent.find(run_id=run_id).all()]
+
+
+async def stored_fingerprint(run_id: UUID, severity: str, ts: datetime) -> str | None:
+    model = SCTErrorEventEmbedding if severity == SCTEventSeverity.ERROR.value else SCTCriticalEventEmbedding
+    row = await model.find(run_id=run_id, ts=ts).first()
+    return row.fingerprint if row else None

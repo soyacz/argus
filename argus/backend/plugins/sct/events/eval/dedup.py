@@ -1,11 +1,10 @@
-"""Semantic (embedding) deduplication for the eval, mirroring the production processor.
+"""Duplicate folding for the eval, with the rule of the production processor.
 
 The harness's default collection dedups by exact message string, but production
-(the SCT event processor) dedups by *similarity*: it embeds the sanitized message
-with BGE-small-en and treats two events as the same when their cosine distance is < 0.05
-(i.e. > 0.95 similarity). This module runs that same pipeline — via the shared
-``EventEmbedder`` the processor uses — over a collected set, so the eval measures the true
-canonical set production would summarize.
+(the SCT event processor) folds an event into an earlier one when ``is_duplicate`` holds:
+one fingerprint of the class, the subtype and the frames, and a cosine distance below 0.05.
+This module runs that same rule, through the shared ``EventEmbedder``, over a collected
+set, so the eval measures the canonical set production would summarize.
 
 Collapsed events are merged into the canonical's ``repeats`` count (as production folds
 duplicates under the canonical), and only canonicals are returned.
@@ -15,34 +14,24 @@ from __future__ import annotations
 
 import logging
 
-from numpy import array
-
-from argus.backend.plugins.sct.events.embedding import EventEmbedder, cosine
+from argus.backend.plugins.sct.events.embedding import EventEmbedder, is_duplicate
 
 from .events_source import EventSample
 
 LOGGER = logging.getLogger(__name__)
 
-# Production's duplicate threshold (processor.py): cosine distance
-# below this means "same event". Distance is 1 - cosine similarity, so 0.05 ≈ 95% similar.
-DEFAULT_DISTANCE_THRESHOLD = 0.05
-
-
-def deduplicate_by_similarity(
-    events: list[EventSample], threshold: float = DEFAULT_DISTANCE_THRESHOLD
-) -> list[EventSample]:
-    """Collapse semantically-similar events into their first-seen canonical, using the same
-    sanitize→embed pipeline as the processor. Returns only the canonicals, each with absorbed
-    duplicates added to its ``repeats``."""
+def deduplicate_by_similarity(events: list[EventSample]) -> list[EventSample]:
+    """Collapse duplicates into their first-seen canonical, with the rule of the processor.
+    Returns only the canonicals, each with absorbed duplicates added to its ``repeats``."""
     if len(events) < 2:
         return events
 
-    embeddings = [array(v, dtype=float) for v in EventEmbedder().embed_many([e.message for e in events])]
+    embedded = EventEmbedder().embed_many([e.message for e in events])
 
     canonicals: list[int] = []  # indices of kept events
     collapsed = 0
-    for i, emb in enumerate(embeddings):
-        match = next((c for c in canonicals if cosine(emb, embeddings[c]) < threshold), None)
+    for i, event in enumerate(embedded):
+        match = next((c for c in canonicals if is_duplicate(event, embedded[c])), None)
         if match is None:
             canonicals.append(i)
         else:
@@ -50,10 +39,9 @@ def deduplicate_by_similarity(
             collapsed += 1
 
     LOGGER.info(
-        "Similarity dedup: %d events -> %d canonical (collapsed %d near-duplicates, threshold %.3f)",
+        "Duplicate folding: %d events -> %d canonical (collapsed %d duplicates)",
         len(events),
         len(canonicals),
         collapsed,
-        threshold,
     )
     return [events[c] for c in canonicals]

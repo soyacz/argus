@@ -88,10 +88,10 @@ class EvalHarness:
         return kept
 
     def _maybe_dedup(self, events: list[EventSample]) -> list[EventSample]:
-        """Collapse semantically-similar events (mirrors production) when enabled."""
+        """Collapse duplicates with the rule of the processor when enabled."""
         if not self.cfg.similarity_dedup:
             return events
-        return deduplicate_by_similarity(events, self.cfg.similarity_threshold)
+        return deduplicate_by_similarity(events)
 
     # -- one cell -----------------------------------------------------------
     def _summarize_cell(self, event: EventSample, model: ModelSpec, prompt_name: str, prompt: str) -> CellResult:

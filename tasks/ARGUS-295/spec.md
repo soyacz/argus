@@ -181,8 +181,9 @@ Consumers:
 ```python
 @dataclass(frozen=True, slots=True)
 class NormalizedEvent:
-    fingerprint: str  # SHA-1 hex of the class, the subtype and the frame names
-    text: str         # the input of the embedding model
+    fingerprint: str        # SHA-1 hex of the class, the subtype and the frame names
+    text: str               # the input of the embedding model
+    always_original: bool   # a coredump event without a stack
 
 def normalize(message: str) -> NormalizedEvent: ...
 
@@ -190,6 +191,7 @@ def normalize(message: str) -> NormalizedEvent: ...
 class EmbeddedEvent:
     fingerprint: str
     vector: np.ndarray
+    always_original: bool = False
 
 class EventEmbedder:
     def embed(self, message: str) -> EmbeddedEvent: ...
@@ -203,7 +205,7 @@ def is_duplicate(event: EmbeddedEvent, original: EmbeddedEvent) -> bool: ...
 | Risk | Response |
 |---|---|
 | A run gets more originals, so more embedding rows, more summaries, and more Zeus triage items. A reactor stall rarely repeats its exact stack | The summary backlog limit and the Zeus lookup limit bound the cost. The intent asks that distinct backtraces stay apart |
-| Before the migration, a lookup compares a new vector with stored vectors of the old text. The nearest stored vector belongs to the same event or fingerprint for 52 of 62 samples | Run the migration script right after the deploy. It fixes the newest runs first. The plan counts the rows and sets the number of workers |
+| Before the migration, a lookup compares a new vector with stored vectors of the old text. The nearest stored vector belongs to the same event or fingerprint for 52 of 62 samples | Run the migration script right after the deploy. It fixes the newest runs first. Its `--count` gives the number of rows, and `--part I/N` splits the runs over N processes |
 | Two builds inline differently, so one failure has two fingerprints across runs | The fingerprint is compared only inside one run |
 | A core that SCT uploads gives two Zeus triage items: the event without a stack and the event with the stack. Run `9ffdb400` has 2 such cores | A run has few cores. The item of the event without a stack is short |
 

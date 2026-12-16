@@ -41,8 +41,7 @@ class EvalConfig:
     test_run_limit: int = 20
     max_events: int | None = 30
     events_file: Path | None = None  # reuse a saved events.json instead of refetching
-    similarity_dedup: bool = False  # collapse semantically-similar events (mirrors production)
-    similarity_threshold: float = 0.05  # cosine distance; matches the processor
+    similarity_dedup: bool = False  # collapse duplicates with the rule of the processor
     min_event_tokens: int = 150  # skip shorter events; matches the processor's EVENT_SUMMARIZATION_MIN_TOKENS
 
     # --- how to summarize ---
@@ -113,7 +112,6 @@ class EvalConfig:
             max_events=raw.get("max_events", 30),
             events_file=(Path(raw["events_file"]) if raw.get("events_file") else None),
             similarity_dedup=bool(raw.get("similarity_dedup", False)),
-            similarity_threshold=float(raw.get("similarity_threshold", 0.05)),
             min_event_tokens=int(raw.get("min_event_tokens", 150)),
             models=models,
             prompt_names=list(raw.get("prompts", [DEFAULT_PROMPT_NAME])),

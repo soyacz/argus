@@ -39,6 +39,7 @@ class SCTErrorEventEmbedding(Document):
     ts: Annotated[datetime, ClusteringKey(order="DESC")]
     embedding: Annotated[list[float], Vector(dimensions=384),
                          VectorIndex(similarity_function="COSINE")] = Field(default_factory=list)
+    fingerprint: Optional[str] = None
 
     class Settings:
         name = "sct_error_event_embedding"
@@ -51,6 +52,7 @@ class SCTCriticalEventEmbedding(Document):
     ts: Annotated[datetime, ClusteringKey(order="DESC")]
     embedding: Annotated[list[float], Vector(dimensions=384),
                          VectorIndex(similarity_function="COSINE")] = Field(default_factory=list)
+    fingerprint: Optional[str] = None
 
     class Settings:
         name = "sct_critical_event_embedding"

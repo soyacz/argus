@@ -12,18 +12,20 @@ within a run, and summarizes the unique ones. It runs inside the Argus backend.
 3. The route answers, then runs `EventProcessor.process()` as a FastAPI
    background task in the same gunicorn worker.
 4. For each event, in order and one run at a time per worker, the processor:
-   - sanitizes the message (`sanitizer.py`) and embeds it with BGE-small-en
-     (`embedding.py`), on a dedicated thread;
-   - reads the embeddings already stored for the run and severity, and marks
-     the event a duplicate (`sct_event.duplicate_id`) of the first stored one
-     within cosine distance 0.05, newest first;
-   - otherwise stores its embedding;
+   - normalizes the message (`normalizer.py`) into a fingerprint of the event
+     class, the subtype and the frames of its trace, and a short text;
+   - embeds the text with BGE-small-en (`embedding.py`), on a dedicated thread;
+   - reads the rows already stored for the run and severity, and marks the
+     event a duplicate (`sct_event.duplicate_id`) of the first stored one,
+     newest first, with the same fingerprint and within cosine distance 0.05.
+     A coredump event without a stack is always unique;
+   - otherwise stores its embedding and its fingerprint;
    - deletes the queue row.
 5. The unique events go to `SummaryDispatcher`, which asks Claude for a
    summary and writes it to `sct_event.summary`.
 
 A failure in the background task never reaches the client. An event whose
-message is empty, or empty after sanitizing, leaves the queue without an
+message is empty, or empty after normalizing, leaves the queue without an
 embedding. Any other failure writes the queue row again for the sweep. When
 one event of a submitted batch is invalid, the client gets the error and the
 events stored before it are processed in a task of their own.
@@ -47,8 +49,8 @@ at a time.
 |---|---|---|
 | `sct_event` | `run_id`, `severity`, `ts` | the event, its `summary` and `duplicate_id` |
 | `sct_unprocessed_events` | `run_id`, `severity`, `ts` | `queued_at` |
-| `sct_error_event_embedding` | `run_id`, `ts` | `embedding vector<float, 384>` |
-| `sct_critical_event_embedding` | `run_id`, `ts` | `embedding vector<float, 384>` |
+| `sct_error_event_embedding` | `run_id`, `ts` | `embedding vector<float, 384>`, `fingerprint` |
+| `sct_critical_event_embedding` | `run_id`, `ts` | `embedding vector<float, 384>`, `fingerprint` |
 
 One embedding table per severity keeps a similarity search within its class.
 Both carry a cosine vector index for the similar-events search across runs.

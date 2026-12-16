@@ -3,8 +3,10 @@ from uuid import UUID
 
 import pytest
 
+from argus.backend.models.argus_ai import SCTErrorEventEmbedding
 from argus.backend.plugins.sct.events import processor as processor_module
 from argus.backend.plugins.sct.events.embedding import EventEmbedder
+from argus.backend.plugins.sct.events.normalizer import normalize
 from argus.backend.plugins.sct.events.processor import EventProcessor, QueuedEvent
 from argus.backend.plugins.sct.events.summary_dispatcher import SummaryDispatcher
 from argus.backend.plugins.sct.service import SCTService
@@ -15,10 +17,22 @@ from argus.backend.tests.sct_events.helpers import (
     queued,
     stored_embedding,
     stored_events,
+    stored_fingerprint,
     submitted_run,
 )
 
 STALL = "Reactor stalled for 512 ms on shard 3, backtrace: 0x1234 0x5678"
+STALL_WITH_HOLDER = (
+    "(DatabaseLogEvent Severity.ERROR) type=REACTOR_STALLED: Reactor stalled for 512 ms on shard 3\n"
+    "Backtrace:\n"
+    "{holder} at ./service/storage_proxy.cc:100\n"
+    "seastar::reactor::run_tasks(seastar::reactor::task_queue&) at ./seastar/src/core/reactor.cc:2600\n"
+)
+CORE_WITHOUT_STACK = (
+    "(CoreDumpEvent Severity.ERROR) period_type=one-time during_nemesis={nemesis} "
+    "node=Node longevity-db-node-9ffdb400-0-4 [10.142.0.36] (rack: RACK0)\n"
+    "executable=/opt/scylladb/libexec/scylla executable_version=2027.1.0"
+)
 
 
 @pytest.fixture
@@ -79,7 +93,53 @@ async def test_the_same_message_in_another_run_is_unique(processor, sct_service,
     assert await stored_embedding(run_id, "ERROR", second.ts) is not None
 
 
-async def test_an_event_whose_message_sanitizes_to_nothing_is_dequeued(processor, sct_service, run_id):
+async def test_two_stalls_with_distinct_backtraces_stay_two_originals(processor, sct_service, run_id):
+    now = datetime.now(tz=UTC).timestamp()
+    first = await _submit(sct_service, run_id, "ERROR",
+                          STALL_WITH_HOLDER.format(holder="service::abstract_write_response_handler::timeout_cb()"), now)
+    second = await _submit(sct_service, run_id, "ERROR",
+                           STALL_WITH_HOLDER.format(holder="service::storage_proxy::remote::handle_write()"), now + 1)
+
+    await processor.process([first, second])
+
+    assert [event["duplicate_id"] for event in await stored_events(run_id)] == [None, None]
+    assert await stored_fingerprint(run_id, "ERROR", first.ts) != await stored_fingerprint(run_id, "ERROR", second.ts)
+
+
+async def test_the_stored_row_holds_the_fingerprint_of_its_event(processor, sct_service, run_id):
+    event = await _submit(sct_service, run_id, "ERROR", STALL)
+
+    await processor.process([event])
+
+    assert await stored_fingerprint(run_id, "ERROR", event.ts) == normalize(STALL).fingerprint
+
+
+async def test_a_stored_row_without_a_fingerprint_matches_no_event(processor, sct_service, run_id):
+    now = datetime.now(tz=UTC).timestamp()
+    old = await _submit(sct_service, run_id, "ERROR", STALL, now)
+    await processor.process([old])
+    await SCTErrorEventEmbedding(run_id=run_id, ts=old.ts, embedding=await stored_embedding(run_id, "ERROR", old.ts),
+                                 fingerprint=None).save()
+    repeat = await _submit(sct_service, run_id, "ERROR", STALL, now + 1)
+
+    await processor.process([repeat])
+
+    assert [event["duplicate_id"] for event in await stored_events(run_id)] == [None, None]
+
+
+async def test_a_coredump_without_a_stack_is_always_an_original(processor, sct_service, run_id):
+    now = datetime.now(tz=UTC).timestamp()
+    first = await _submit(sct_service, run_id, "ERROR", CORE_WITHOUT_STACK.format(nemesis="AddRemoveDcNemesis"), now)
+    repeat = await _submit(sct_service, run_id, "ERROR", CORE_WITHOUT_STACK.format(nemesis="AddRemoveDcNemesis"),
+                           now + 1)
+
+    await processor.process([first, repeat])
+
+    assert [event["duplicate_id"] for event in await stored_events(run_id)] == [None, None]
+    assert await stored_embedding(run_id, "ERROR", repeat.ts) is not None
+
+
+async def test_an_event_whose_message_normalizes_to_nothing_is_dequeued(processor, sct_service, run_id):
     event = await _submit(sct_service, run_id, "ERROR", "0x1234")
 
     await processor.process([event])
@@ -157,8 +217,10 @@ async def test_a_failed_event_without_a_queue_row_is_queued_for_the_sweep(proces
 async def test_the_sweep_drains_the_queue_page_by_page(processor, sct_service, run_id, monkeypatch):
     monkeypatch.setattr(processor_module, "SWEEP_PAGE_SIZE", 1)
     now = datetime.now(tz=UTC).timestamp()
-    events = [await _submit(sct_service, run_id, "ERROR", f"{STALL} on shard {shard}", now + shard)
-              for shard in range(3)]
+    subtypes = ["REACTOR_STALLED", "BAD_ALLOC", "RUNTIME_ERROR"]
+    events = [await _submit(sct_service, run_id, "ERROR", f"(DatabaseLogEvent Severity.ERROR) type={subtype}: {STALL}",
+                            now + index)
+              for index, subtype in enumerate(subtypes)]
 
     await processor.sweep(timedelta(0))
 

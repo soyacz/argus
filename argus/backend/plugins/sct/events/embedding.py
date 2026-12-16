@@ -5,6 +5,7 @@ import shutil
 import tarfile
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -12,9 +13,12 @@ import onnxruntime as ort
 import requests
 from tokenizers import Tokenizer
 
-from argus.backend.plugins.sct.events.sanitizer import MessageSanitizer
+from argus.backend.plugins.sct.events.normalizer import normalize
 
 LOGGER = logging.getLogger(__name__)
+
+# Maximum cosine distance between two events with one fingerprint for them to be duplicates.
+DUPLICATE_DISTANCE_THRESHOLD = 0.05
 
 
 class EmbeddingModelError(Exception):
@@ -167,27 +171,44 @@ class BgeSmallEnEmbeddingModel:
         return list((pooled / norms[:, np.newaxis]).astype(np.float32))
 
 
+@dataclass(frozen=True, slots=True)
+class EmbeddedEvent:
+    fingerprint: str
+    vector: np.ndarray
+    always_original: bool = False
+
+
+def is_duplicate(event: EmbeddedEvent, original: EmbeddedEvent) -> bool:
+    """The duplicate rule of the event processor and the eval: one fingerprint and a near vector."""
+    return (
+        not event.always_original
+        and event.fingerprint == original.fingerprint
+        and cosine(event.vector, original.vector) < DUPLICATE_DISTANCE_THRESHOLD
+    )
+
+
 class EventEmbedder:
-    """The single place that turns an event message into an embedding: sanitize (strip
-    run-specific noise) then embed with BGE-small-en. Shared by the event processor and
-    the eval's similarity dedup so both produce identical vectors from identical inputs."""
+    """The single place that turns an event message into a fingerprint and an embedding.
+    Shared by the event processor, the eval's dedup and the migration, so all of them produce
+    identical results from identical messages."""
 
     def __init__(self):
-        self.sanitizer = MessageSanitizer()
         self.model = BgeSmallEnEmbeddingModel()
 
     def load(self) -> None:
         self.model.load()
 
-    def embed(self, message: str) -> np.ndarray:
-        sanitized = self.sanitizer.sanitize(message)
-        if not sanitized or not sanitized.strip():
-            raise ValueError("Sanitized message is empty")
-        vectors = self.model([sanitized])
-        if not vectors:
-            raise ValueError("Embedding generation returned empty result")
-        return vectors[0]
+    def embed(self, message: str) -> EmbeddedEvent:
+        normalized = normalize(message)
+        if not normalized.text:
+            raise ValueError("Normalized message is empty")
+        [vector] = self.model([normalized.text])
+        return EmbeddedEvent(normalized.fingerprint, vector, normalized.always_original)
 
-    def embed_many(self, messages: list[str]) -> list[np.ndarray]:
-        sanitized = [self.sanitizer.sanitize(m) for m in messages]
-        return self.model(sanitized)
+    def embed_many(self, messages: list[str]) -> list[EmbeddedEvent]:
+        normalized = [normalize(message) for message in messages]
+        vectors = self.model([event.text for event in normalized])
+        return [
+            EmbeddedEvent(event.fingerprint, vector, event.always_original)
+            for event, vector in zip(normalized, vectors, strict=True)
+        ]

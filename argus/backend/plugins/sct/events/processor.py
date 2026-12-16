@@ -4,9 +4,10 @@ The submit route runs ``process()`` as a background task once it has answered. T
 ``sct_unprocessed_events`` row of an event stays until the event is handled, so ``sweep()``
 picks up whatever a background task did not finish.
 
-Deduplication is scoped to a single run: an event's embedding is compared only against the
-embeddings already stored for the same ``run_id``. Because ``run_id`` is the partition key of
-both embedding tables, this is a single-partition read.
+Deduplication is scoped to a single run: an event is compared only against the rows already
+stored for the same ``run_id``, and it is a duplicate when ``is_duplicate`` holds for one of
+them. Because ``run_id`` is the partition key of both embedding tables, this is a
+single-partition read.
 """
 
 import asyncio
@@ -20,15 +21,13 @@ from uuid import UUID
 from weakref import WeakValueDictionary
 
 from argus.backend.models.argus_ai import SCTCriticalEventEmbedding, SCTErrorEventEmbedding
-from argus.backend.plugins.sct.events.embedding import EventEmbedder, cosine
+from argus.backend.plugins.sct.events.embedding import EmbeddedEvent, EventEmbedder, is_duplicate
 from argus.backend.plugins.sct.events.summary_dispatcher import SummaryDispatcher, UniqueEvent
 from argus.backend.plugins.sct.testrun import SCTEvent, SCTEventSeverity, SCTUnprocessedEvent
 from argus.backend.util.config import Config
 
 LOGGER = logging.getLogger(__name__)
 
-# Maximum cosine distance for two embeddings to be considered duplicates.
-DUPLICATE_DISTANCE_THRESHOLD = 0.05
 SWEEP_PAGE_SIZE = 500
 
 EMBEDDING_MODELS = {
@@ -119,7 +118,7 @@ class EventProcessor:
             return None
 
         try:
-            vector = await asyncio.get_running_loop().run_in_executor(
+            embedded = await asyncio.get_running_loop().run_in_executor(
                 self._executor, self._embedder.embed, stored.message
             )
         except ValueError as exc:
@@ -132,8 +131,10 @@ class EventProcessor:
         match = next(
             (
                 row
-                for row in await model.find(run_id=event.run_id).only("ts", "embedding").all()
-                if _utc_ms(row.ts) != own_ts and cosine(row.embedding, vector) < DUPLICATE_DISTANCE_THRESHOLD
+                for row in await model.find(run_id=event.run_id).only("ts", "embedding", "fingerprint").all()
+                if _utc_ms(row.ts) != own_ts
+                and row.fingerprint
+                and is_duplicate(embedded, EmbeddedEvent(row.fingerprint, row.embedding))
             ),
             None,
         )
@@ -148,7 +149,9 @@ class EventProcessor:
                 await self._dequeue(event)
                 return None
 
-        await model(run_id=event.run_id, ts=event.ts, embedding=vector.tolist()).save()
+        await model(
+            run_id=event.run_id, ts=event.ts, embedding=embedded.vector.tolist(), fingerprint=embedded.fingerprint
+        ).save()
         await self._dequeue(event)
         return UniqueEvent(run_id=event.run_id, severity=event.severity, ts=event.ts, message=stored.message)
 

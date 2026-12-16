@@ -14,7 +14,13 @@ import pytest
 import requests
 
 from argus.backend.plugins.sct.events import embedding
-from argus.backend.plugins.sct.events.embedding import BgeSmallEnEmbeddingModel, EmbeddingModelError, cosine
+from argus.backend.plugins.sct.events.embedding import (
+    BgeSmallEnEmbeddingModel,
+    EmbeddedEvent,
+    EmbeddingModelError,
+    cosine,
+    is_duplicate,
+)
 
 SEQUENCE_LENGTH = 4
 # One row per token position. Positions 2 and 3 are padding in a two-word text and must not count.
@@ -271,3 +277,22 @@ def test_extraction_keeps_the_model_another_process_published_first(model_dir, a
 def test_cosine_is_zero_for_parallel_and_one_for_orthogonal_vectors():
     assert cosine(np.array([1.0, 2.0]), np.array([2.0, 4.0])) == pytest.approx(0.0, abs=1e-12)
     assert cosine(np.array([1.0, 0.0]), np.array([0.0, 3.0])) == pytest.approx(1.0)
+
+
+NEAR = np.array([1.0, 0.0])
+CLOSE = np.array([1.0, 0.1])  # distance 0.005
+FAR = np.array([1.0, 0.5])  # distance 0.106
+
+
+@pytest.mark.parametrize(
+    ("event", "original", "duplicate"),
+    [
+        (EmbeddedEvent("a", CLOSE), EmbeddedEvent("a", NEAR), True),
+        (EmbeddedEvent("b", CLOSE), EmbeddedEvent("a", NEAR), False),
+        (EmbeddedEvent("a", FAR), EmbeddedEvent("a", NEAR), False),
+        (EmbeddedEvent("a", NEAR, always_original=True), EmbeddedEvent("a", NEAR), False),
+    ],
+    ids=["one fingerprint and near", "two fingerprints", "one fingerprint and far", "always an original"],
+)
+def test_a_duplicate_needs_one_fingerprint_and_a_near_vector(event, original, duplicate):
+    assert is_duplicate(event, original) is duplicate

@@ -14,11 +14,10 @@ run_ids: []
 test_run_limit: 20          # how many recent runs to scan when test_id is set
 max_events: 25              # cap the unique-event set so a sweep stays cheap
 
-# Collapse semantically-similar events the way production does (sanitize -> BGE embed ->
-# cosine distance < threshold), instead of only exact-string dedup. Gives the true canonical
-# set production would summarize. Downloads the BGE model on first use.
+# Collapse duplicates the way production does (one fingerprint of the class, the subtype and
+# the frames, and a cosine distance below 0.05), instead of only exact-string dedup. Gives the
+# true canonical set production would summarize. Downloads the BGE model on first use.
 similarity_dedup: false
-similarity_threshold: 0.05  # cosine distance; matches the processor (0.05 ≈ 95% similar)
 
 # Skip events shorter than this many tokens, like the processor's EVENT_SUMMARIZATION_MIN_TOKENS.
 # Set 0 to score every event.
