@@ -14,6 +14,8 @@ pipelines that use long-running resources.
 - **Floor**: `pyproject.toml` sets `requires-python = ">=3.13"` and Ruff sets
   `target-version = "py313"`, the version of the release bundle. All three CI
   workflows pin 3.14.
+- **Pin**: `.python-version` pins 3.14 for `uv sync` and `uv run`. Without the
+  pin, uv can select a newer interpreter that has no wheel for a locked package.
 - **Style**: 4-space indentation and a 120-character line width.
 
 ### TypeScript and JavaScript
