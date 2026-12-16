@@ -205,7 +205,7 @@ def is_duplicate(event: EmbeddedEvent, original: EmbeddedEvent) -> bool: ...
 | Risk | Response |
 |---|---|
 | A run gets more originals, so more embedding rows, more summaries, and more Zeus triage items. A reactor stall rarely repeats its exact stack | The summary backlog limit and the Zeus lookup limit bound the cost. The intent asks that distinct backtraces stay apart |
-| Before the migration, a lookup compares a new vector with stored vectors of the old text. The nearest stored vector belongs to the same event or fingerprint for 52 of 62 samples | Run the migration script right after the deploy. It fixes the newest runs first. Its `--count` gives the number of rows, and `--part I/N` splits the runs over N processes |
+| Before the migration, a lookup compares a new vector with stored vectors of the old text. The nearest stored vector belongs to the same event or fingerprint for 52 of 62 samples | Run the migration script right after the deploy. It fixes the newest runs first. Its `--count` gives the number of rows, and `--part I/N` splits the runs over N processes by run id |
 | Two builds inline differently, so one failure has two fingerprints across runs | The fingerprint is compared only inside one run |
 | A core that SCT uploads gives two Zeus triage items: the event without a stack and the event with the stack. Run `9ffdb400` has 2 such cores | A run has few cores. The item of the event without a stack is short |
 

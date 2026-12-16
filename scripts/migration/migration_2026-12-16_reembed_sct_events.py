@@ -117,16 +117,21 @@ def part(value: str) -> tuple[int, int]:
     return index, total
 
 
+def runs_of_part(runs: list[UUID], index: int, total: int) -> list[UUID]:
+    """The runs of one part, newest first. The id picks the part, so a run that starts
+    between the start of two parts moves no other run to another part."""
+    return [run_id for run_id in runs if run_id.int % total == index]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--run-id", type=UUID, default=None, help="re-embed the rows of one run only")
-    parser.add_argument("--part", type=part, default=(0, 1), help="I/N: the runs whose position mod N is I")
+    parser.add_argument("--part", type=part, default=(0, 1), help="I/N: the runs whose id mod N is I")
     parser.add_argument("--count", action="store_true", help="count the rows without a fingerprint, write nothing")
     args = parser.parse_args()
 
     runs = [args.run_id] if args.run_id else runs_newest_first()
-    index, total = args.part
-    runs = runs[index::total]
+    runs = runs_of_part(runs, *args.part)
     counts = Counter()
     reembedder = Reembedder(counts)
     for position, run_id in enumerate(runs, start=1):

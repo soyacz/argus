@@ -30,7 +30,7 @@ STALL_WITH_HOLDER = (
 )
 CORE_WITHOUT_STACK = (
     "(CoreDumpEvent Severity.ERROR) period_type=one-time during_nemesis={nemesis} "
-    "node=Node longevity-db-node-9ffdb400-0-4 [10.142.0.36] (rack: RACK0)\n"
+    "node=Node longevity-db-node-9ffdb400-0-4 [192.0.2.36] (rack: RACK0)\n"
     "executable=/opt/scylladb/libexec/scylla executable_version=2027.1.0"
 )
 

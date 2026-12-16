@@ -43,7 +43,7 @@ def stall(holder: str = WRITE_HANDLER, node: int = 2, shard: int = 5, line: int 
 
 CORE_HEADER = (
     "(CoreDumpEvent Severity.ERROR) period_type=one-time event_id={event_id} {nemesis}"
-    "node=Node longevity-200k-db-node-9ffdb400-0-4 [35.237.115.188 | 10.142.0.36] (Type: z3-highmem-8) (rack: RACK0)\n"
+    "node=Node longevity-200k-db-node-9ffdb400-0-4 [192.0.2.10 | 192.0.2.36] (Type: z3-highmem-8) (rack: RACK0)\n"
     "executable=/opt/scylladb/libexec/scylla executable_version=2027.1.0\n"
 )
 CORE_STACK = (
@@ -142,6 +142,14 @@ def test_a_coredump_without_a_stack_is_always_an_original():
     assert event.text.startswith("CoreDumpEvent during_nemesis=AddRemoveDcNemesis NODE")
 
 
+def test_a_coredump_stack_without_symbols_counts_as_no_stack():
+    unsymbolized = coredump().replace("_ZN9row_cache16external_updater7prepareEv", "n/a")
+    unsymbolized = unsymbolized.replace("abort (libc", "n/a (libc").replace(
+        "_ZN7seastar17on_internal_errorERNS_6loggerE", "n/a")
+
+    assert normalize(unsymbolized).always_original
+
+
 def test_a_python_traceback_gives_file_and_function_names():
     event = normalize(PYTHON_TRACEBACK.format(line=374, function="wait_for_status"))
 
@@ -175,13 +183,13 @@ def test_an_escaped_line_break_separates_lines():
         ("db::commitlog failed", "db::commitlog failed"),
         ("scylla[17592]: started", "started"),
         ("executable_version=2027.1.0", "executable_version=NUM"),
-        ("node 10.142.0.36 and 2001:db8:0:0:8:800:200c:417a", "node IP and IP"),
+        ("node 192.0.2.36 and 2001:db8:0:0:8:800:200c:417a", "node IP and IP"),
         ("id 0a59cc15-ca39-4f75-b428-ccd438f29b55", "id ID"),
         ("[shard 5:sl:d] token_metadata", "SHARD token_metadata"),
         ("read /var/lib/scylla/data/ks/cf/me-1-big-Data.db", "read me-1-big-Data.db"),
         ("held 0x1865d0e /opt/libc.so.6+0x72c41", "held"),
         ("sstable 3a5c8e40d2f111ef9b5e", "sstable HEX"),
-        ("Node longevity-200k-db-node-9ffdb400-0-4 [35.237.115.188 | 10.142.0.36] down", "NODE down"),
+        ("Node longevity-200k-db-node-9ffdb400-0-4 [192.0.2.10 | 192.0.2.36] down", "NODE down"),
     ],
 )
 def test_scrub_replaces_each_run_specific_value_once(raw, scrubbed):

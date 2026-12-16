@@ -49,8 +49,8 @@ _SCRUB = re.compile(
 )
 _DROPPED = frozenset({"ADDR", "PROC", "TS"})
 
-# Frames that say nothing about the failure: trace capture, scheduler loop, thread start,
-# signal raise and the standard library. Without them one failure has one fingerprint on
+# Frames that say nothing about the failure: a frame without a symbol, trace capture,
+# scheduler loop, thread start, signal raise and the standard library. Without them one failure has one fingerprint on
 # every node and every shard.
 _SKIP_PREFIXES = (
     "seastar::backtrace",
@@ -70,6 +70,7 @@ _SKIP_PREFIXES = (
 )
 _SKIP_NAMES = frozenset({
     "??",
+    "n/a",
     "start_thread",
     "thread_start",
     "clone",

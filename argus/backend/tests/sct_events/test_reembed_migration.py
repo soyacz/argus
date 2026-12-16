@@ -2,7 +2,7 @@ import importlib.util
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import numpy as np
 import pytest
@@ -82,6 +82,16 @@ async def test_the_runs_come_newest_first(migration, client_service, fake_test):
     runs = migration.runs_newest_first()
 
     assert runs.index(newer) < runs.index(older)
+
+
+def test_a_new_run_moves_no_other_run_to_another_part(migration):
+    runs = [uuid4() for _ in range(20)]
+    parts = [migration.runs_of_part(runs, index, 4) for index in range(4)]
+    with_a_new_run = [migration.runs_of_part([uuid4(), *runs], index, 4) for index in range(4)]
+
+    assert sorted(run for part in parts for run in part) == sorted(runs)
+    for before, after in zip(parts, with_a_new_run, strict=True):
+        assert [run for run in after if run in runs] == before
 
 
 def test_a_part_must_name_an_index_below_the_number_of_parts(migration):
