@@ -190,7 +190,7 @@ def is_duplicate(event: EmbeddedEvent, original: EmbeddedEvent) -> bool: ...
 
 - The fingerprint covers every frame of the trace. The 24 stalls give 9
   groups for 4 holders, because one holder releases through several call
-  paths, and each path is a distinct backtrace. (spec)
+  paths, and each path is a distinct backtrace. (open)
 - The distance check stays after the fingerprint. Events with equal frames
   and a different error text stay apart, and an event without frames has no
   other signal. (spec)
@@ -198,4 +198,4 @@ def is_duplicate(event: EmbeddedEvent, original: EmbeddedEvent) -> bool: ...
   and a new class needs no code. (spec)
 - The migration writes the fingerprint and the vector only. Stored runs keep
   their duplicate groups. A regroup needs a summary for each new original.
-  (open)
+  (spec)
