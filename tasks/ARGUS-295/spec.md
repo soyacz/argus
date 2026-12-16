@@ -8,8 +8,9 @@ the run-specific values in one regex pass. It returns a fingerprint, which is
 a hash of the class, the subtype and the frame names, and a short text for
 the embedding model. An event is a duplicate only when its fingerprint equals
 the fingerprint of an original and their cosine distance is below 0.05. Each
-embedding row stores the fingerprint of its event. A migration script writes
-the fingerprint and the new vector to the stored rows.
+embedding row stores the fingerprint of its event. A coredump event without
+a stack is always an original. A migration script writes the fingerprint and
+the new vector to the stored rows, newest run first.
 
 ## Constraints
 
@@ -74,9 +75,11 @@ flowchart TD
     M[Event message] --> P[Parse once: class, subtype, body, frames]
     P --> F[Fingerprint: hash of class, subtype, frame names]
     P --> S[Scrub the body in one pass]
-    S --> T[Text: class, subtype, body, frame names]
+    S --> T[Text: class, subtype, body or signal, frame names]
     T --> V[Vector]
-    F --> Q{An original of the run and severity<br>has this fingerprint?}
+    F --> K{Coredump event<br>without frames?}
+    K -->|yes| O
+    K -->|no| Q{An original of the run and severity<br>has this fingerprint?}
     V --> Q
     Q -->|no| O[Original: store vector and fingerprint, summarize]
     Q -->|yes| D{Distance below 0.05?}
@@ -111,6 +114,14 @@ flowchart TD
 - The text holds the class, the subtype, the scrubbed body cut at a fixed
   length, then the frame names. A stall takes 189 to 335 tokens, and its
   holder sits before token 170.
+- A coredump stack replaces the body. The text then holds the class, the
+  signal and the frame names. The coredumpctl header (PID, command line, core
+  file URL, nemesis) holds no failure data, and it differs between two cores
+  of one failure.
+- SCT publishes a coredump event without a stack when it finds a new core,
+  and a second event with the stack after the upload. Each event without a
+  stack is a distinct core, and its message holds no crash data. So it is
+  always an original.
 - The similar events of a duplicate come from the vector of its original,
   which has the same frames.
 
@@ -119,15 +130,16 @@ Prototype results, on 93 messages: the 24 stalls and the 7 coredumps of run
 
 | Check | Result |
 |---|---|
-| All 93 messages | today 56 groups. The design gives 65 |
+| All 93 messages | today 56 groups. The design gives 66 |
 | 24 stalls of run `9ffdb400` | 7 groups for 4 holders. Three groups span two nodes |
-| 7 coredumps of run `9ffdb400` | 5 groups. The 2 events with a stack are one crash and one group, at a distance of 0.0483 |
-| Pairs of one run with equal fingerprint and frames | 67 pairs, largest distance 0.0483 |
+| 7 coredumps of run `9ffdb400` | 6 groups. The 2 events with a stack have equal frames, a distance of 0.0000, and form one group. The 5 events without a stack are 5 groups |
+| Pairs of one run with equal fingerprint and frames | 67 pairs, largest distance 0.0292 |
 | 62 messages of 8 other runs | today 48 groups, of which 5 merges join different frame lists (2 `OVERSIZED_ALLOCATION`, 1 `REACTOR_STALLED`, 2 `DisruptionEvent`). The design gives 53 groups |
 
 | Condition | Behavior |
 |---|---|
 | The message has no frames | The fingerprint covers the class and the subtype. The distance decides |
+| A coredump event has no frames | The event is an original |
 | The message has no event header | The class and the subtype are empty |
 | A stored row of the run has no fingerprint | It matches no event. The new event is an original |
 | The text is empty | The event leaves the queue with no embedding |
@@ -147,10 +159,13 @@ ALTER TABLE argus_tablets.sct_error_event_embedding ADD fingerprint text;
 ALTER TABLE argus_tablets.sct_critical_event_embedding ADD fingerprint text;
 ```
 
-A dated script under `scripts/migration/` reads each row of both tables,
-normalizes the message of its event, and writes the fingerprint and the new
-vector. It leaves `duplicate_id` as it is. It costs about 0.1 s of CPU per
-row.
+A dated script under `scripts/migration/` reads the id and the start time of
+each SCT run and sorts the runs newest first. For each run, it reads the rows
+of both tables, normalizes the message of each event, and writes the
+fingerprint and the new vector. It skips a row that has a fingerprint. So a
+stopped script continues where it stopped, and the rows that the processor
+writes stay as they are. It leaves `duplicate_id` as it is. It costs about
+0.1 s of CPU per row.
 
 Consumers:
 
@@ -188,9 +203,9 @@ def is_duplicate(event: EmbeddedEvent, original: EmbeddedEvent) -> bool: ...
 | Risk | Response |
 |---|---|
 | A run gets more originals, so more embedding rows, more summaries, and more Zeus triage items. A reactor stall rarely repeats its exact stack | The summary backlog limit and the Zeus lookup limit bound the cost. The intent asks that distinct backtraces stay apart |
-| Before the migration, a lookup compares a new vector with stored vectors of the old text. The nearest stored vector belongs to the same event or fingerprint for 52 of 62 samples | Run the migration script right after the deploy |
+| Before the migration, a lookup compares a new vector with stored vectors of the old text. The nearest stored vector belongs to the same event or fingerprint for 52 of 62 samples | Run the migration script right after the deploy. It fixes the newest runs first. The plan counts the rows and sets the number of workers |
 | Two builds inline differently, so one failure has two fingerprints across runs | The fingerprint is compared only inside one run |
-| A coredump event without a backtrace has no frames. Run `9ffdb400` has 5. Two of them, from different nodes and nemeses, are 0.0450 apart with the new text and form one group. Today they are 0.0687 apart | The plan sets what keeps two events without frames apart, and tests this pair |
+| A core that SCT uploads gives two Zeus triage items: the event without a stack and the event with the stack. Run `9ffdb400` has 2 such cores | A run has few cores. The item of the event without a stack is short |
 
 ## Deferred work
 
@@ -211,6 +226,12 @@ def is_duplicate(event: EmbeddedEvent, original: EmbeddedEvent) -> bool: ...
   other signal. (spec)
 - The parser reads the trace format, so one parser serves every event class
   and a new class needs no code. (spec)
+- A coredump stack replaces the body in the text, so two cores with equal
+  frames are one group. (spec)
+- A coredump event without a stack is always an original. Each one is a
+  distinct core, and no other signal tells two of them apart. (spec)
+- The migration fixes the newest runs first, and it skips the rows that have
+  a fingerprint. (spec)
 - The migration writes the fingerprint and the vector only. Stored runs keep
   their duplicate groups. A regroup needs a summary for each new original.
   (spec)
