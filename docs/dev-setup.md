@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Python 3.14
+- Python 3.13. `.python-version` pins it, and uv downloads it when it is missing.
 - [uv](https://docs.astral.sh/uv/getting-started/installation/) (Python package manager)
 - Node.js >= 22 with npm
 - Yarn (`npm -g install yarn`)

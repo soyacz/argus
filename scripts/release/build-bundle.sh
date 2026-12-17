@@ -110,11 +110,7 @@ echo "==> Dependencies"
 # link back to this checkout — a path that exists here and on no host.
 # --no-editable exports it as a plain path, which uv builds and installs into
 # lib/ like any other dependency.
-#
-# --python names the bundle interpreter. Without it, uv takes the version of
-# .python-version, which the bundle does not carry.
-uv export --python "$PYTHON_VERSION" --locked --no-dev --no-editable \
-    --no-emit-project --extra web-backend \
+uv export --locked --no-dev --no-editable --no-emit-project --extra web-backend \
     --format requirements.txt -o "$DIST/requirements.txt"
 if grep -q '^-e ' "$DIST/requirements.txt"; then
     echo "error: the export still carries an editable requirement:" >&2

@@ -20,8 +20,11 @@ and the Jinja templates stay in `templates/`. The Go command line tool lives in
 
 ## Build, Test, and Development Commands
 
-Install dependencies with `uv sync --all-extras` and `yarn install`. Build the
-Svelte bundles with `yarn build`, or `yarn build:watch` during development.
+Install dependencies with `uv sync --all-extras` and `yarn install`. uv uses
+Python 3.13 from `.python-version`, the version of the release bundle. Keep
+this version for local work. A locked package can have no wheel for a newer
+version. Build the Svelte bundles with `yarn build`, or
+`yarn build:watch` during development.
 Start the API locally with
 `uv run uvicorn --factory argus_backend:create_app --port 5000 --reload`.
 Production runs `gunicorn -c gunicorn.conf.py 'argus_backend:create_app()'`.
