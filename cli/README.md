@@ -356,13 +356,16 @@ Each run carries `id`, `test`, `build_id`, `build_number`, `version` (the Scylla
 
 ## Remove an issue from a run
 
-Remove an issue from a test run and from every SCT event of that run it is attached to:
+Remove an issue from a test run and from every SCT event of that run it is attached to. Give the issue by its key or by its URL:
 
 ```bash
+argus issue remove --run-id <run-id> SCT-1234
+argus issue remove --run-id <run-id> scylladb/scylladb#1234
+argus issue remove --run-id <run-id> scylladb#1234
 argus issue remove --run-id <run-id> --issue-url https://scylladb.atlassian.net/browse/SCT-1234
 ```
 
-Give the issue URL that `argus issue list --run-id <run-id>` shows. The command prints the response of each removed link. It exits with an error when the issue is not linked to the run.
+Give the key or the URL that `argus issue list --run-id <run-id>` shows. A GitHub key may omit the owner. The key may be given in any case. The command prints the response of each removed link. It exits with an error when the issue is not linked to the run.
 
 ## Compare generic results across a release
 

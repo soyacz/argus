@@ -89,15 +89,25 @@ func issueSubmitRoute(testID, runID, eventID string) string {
 // ---------------------------------------------------------------------------
 
 var issueRemoveCmd = &cobra.Command{
-	Use:   "remove",
+	Use:   "remove [issue-key]",
 	Short: "Remove an issue from a test run and its events",
 	Long: `Remove an issue (GitHub or Jira) from a test run and from every SCT event of
-that run it is attached to.
+that run it is attached to. Give the issue by its key or by its URL, e.g.:
+  argus issue remove --run-id <id> SCT-1234
+  argus issue remove --run-id <id> scylladb/scylladb#1234
+  argus issue remove --run-id <id> scylladb#1234
+  argus issue remove --run-id <id> --issue-url https://scylladb.atlassian.net/browse/SCT-1234
 
-The issue URL must match the URL that "argus issue list --run-id" shows for
-the issue. The command fails when the issue is not linked to the run. When a
-delete fails, the command prints the links it already removed.`,
-	RunE: func(cmd *cobra.Command, _ []string) error {
+The key and the URL must match the key and the URL that
+"argus issue list --run-id" shows for the issue. A GitHub key may omit the
+owner. The key ignores case. The command fails when the issue is not linked
+to the run. When a delete fails, the command prints the links it already
+removed.`,
+	Args: cobra.MaximumNArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if (len(args) == 1) == cmd.Flags().Changed("issue-url") {
+			return errors.New("give either an issue key or --issue-url")
+		}
 		cmd.SilenceUsage = true
 		ctx := cmd.Context()
 		client := APIClientFrom(ctx)
@@ -105,19 +115,26 @@ delete fails, the command prints the links it already removed.`,
 		log := logging.For(LoggerFrom(ctx), "issue-remove")
 
 		runID, _ := cmd.Flags().GetString("run-id")
-		issueURL, _ := cmd.Flags().GetString("issue-url")
-		log.Debug().Str("run_id", runID).Str("issue_url", issueURL).Msg("removing issue link")
-
-		results, err := services.NewIssueService(client).Remove(ctx, runID, issueURL)
+		svc := services.NewIssueService(client)
+		var issue string
+		var results []json.RawMessage
+		var err error
+		if len(args) == 1 {
+			issue = args[0]
+			results, err = svc.RemoveKey(ctx, runID, issue)
+		} else {
+			issue, _ = cmd.Flags().GetString("issue-url")
+			results, err = svc.Remove(ctx, runID, issue)
+		}
 		if err != nil {
-			log.Error().Err(err).Str("run_id", runID).Str("issue_url", issueURL).Msg("failed to remove issue link")
+			log.Error().Err(err).Str("run_id", runID).Str("issue", issue).Msg("failed to remove issue link")
 			if len(results) > 0 {
 				return errors.Join(out.Write(results), err)
 			}
 			return err
 		}
 
-		log.Info().Str("run_id", runID).Str("issue_url", issueURL).Msg("issue link removed successfully")
+		log.Info().Str("run_id", runID).Str("issue", issue).Msg("issue link removed successfully")
 		return out.Write(results)
 	},
 }
@@ -260,9 +277,8 @@ func init() {
 	_ = issueAddCmd.MarkFlagRequired("issue-url")
 
 	issueRemoveCmd.Flags().String("run-id", "", "Run UUID (required)")
-	issueRemoveCmd.Flags().String("issue-url", "", "URL of the linked issue (required)")
+	issueRemoveCmd.Flags().String("issue-url", "", "URL of the linked issue, in place of the issue key")
 	_ = issueRemoveCmd.MarkFlagRequired("run-id")
-	_ = issueRemoveCmd.MarkFlagRequired("issue-url")
 
 	issueListCmd.Flags().String("run-id", "", "Filter by run UUID")
 	issueListCmd.Flags().String("release-id", "", "Filter by release UUID")

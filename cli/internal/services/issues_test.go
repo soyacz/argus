@@ -254,3 +254,57 @@ func TestIssueService_Remove_EventLinks(t *testing.T) {
 	}, deletes)
 	assert.Len(t, results, 2)
 }
+
+func TestIssueService_RemoveKey(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		key     string
+		issueID string
+	}{
+		{key: "SCT-1234", issueID: "jira-1"},
+		{key: " sct-1234 ", issueID: "jira-1"},
+		{key: "scylladb/scylladb#42", issueID: "gh-1"},
+		{key: "ScyllaDB/ScyllaDB#42", issueID: "gh-1"},
+		{key: "scylladb#42", issueID: "gh-1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.key, func(t *testing.T) {
+			t.Parallel()
+			var deletes []map[string]string
+			svc := newIssueSvc(t, newRemoveMux(t, &deletes))
+
+			results, err := svc.RemoveKey(context.Background(), "run-1", tt.key)
+
+			require.NoError(t, err)
+			assert.Equal(t, []map[string]string{{"issue_id": tt.issueID, "run_id": "run-1"}}, deletes)
+			require.Len(t, results, 1)
+			assert.JSONEq(t, `{"deleted": "`+tt.issueID+`"}`, string(results[0]))
+		})
+	}
+}
+
+func TestIssueService_RemoveKey_NotLinked(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"SCT-9", "scylladb#4", "other/scylladb#42", "https://scylladb.atlassian.net/browse/SCT-1234"} {
+		var deletes []map[string]string
+		svc := newIssueSvc(t, newRemoveMux(t, &deletes))
+
+		_, err := svc.RemoveKey(context.Background(), "run-1", key)
+
+		require.EqualError(t, err, "issue "+key+" is not linked to run run-1")
+		assert.Empty(t, deletes)
+	}
+}
+
+func TestIssueService_RemoveKey_EmptyKey(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"", " "} {
+		var deletes []map[string]string
+		svc := newIssueSvc(t, newRemoveMux(t, &deletes))
+
+		_, err := svc.RemoveKey(context.Background(), "run-1", key)
+
+		require.EqualError(t, err, "the issue key is empty")
+		assert.Empty(t, deletes)
+	}
+}

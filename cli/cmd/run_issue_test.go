@@ -137,16 +137,19 @@ func TestIssueRunsCmd_RawTextShowsNulls(t *testing.T) {
 
 func TestIssueRemoveCmd(t *testing.T) {
 	assert.Contains(t, issueCmd.Commands(), issueRemoveCmd)
-	for _, name := range []string{"run-id", "issue-url"} {
-		flag := issueRemoveCmd.Flags().Lookup(name)
-		require.NotNil(t, flag, "issue remove is missing the --%s flag", name)
-		assert.Equal(t, []string{"true"}, flag.Annotations[cobra.BashCompOneRequiredFlag])
-	}
+	runID := issueRemoveCmd.Flags().Lookup("run-id")
+	require.NotNil(t, runID)
+	assert.Equal(t, []string{"true"}, runID.Annotations[cobra.BashCompOneRequiredFlag])
+	issueURL := issueRemoveCmd.Flags().Lookup("issue-url")
+	require.NotNil(t, issueURL)
+	assert.Empty(t, issueURL.Annotations[cobra.BashCompOneRequiredFlag])
+	require.Error(t, issueRemoveCmd.Args(issueRemoveCmd, []string{"SCT-1", "SCT-2"}))
 }
 
-// runIssueRemove executes `issue remove` against a stub API that links one
-// Jira issue to run-1. It returns the output, the request paths and the error.
-func runIssueRemove(t *testing.T, issueURL string) (string, []string, error) {
+// runIssueRemove executes `issue remove` with args against a stub API that
+// links one Jira issue to run-1. A nil issueURL leaves --issue-url unset. It
+// returns the output, the request paths and the error.
+func runIssueRemove(t *testing.T, issueURL *string, args ...string) (string, []string, error) {
 	t.Helper()
 	var paths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -169,7 +172,9 @@ func runIssueRemove(t *testing.T, issueURL string) (string, []string, error) {
 	ctx = contextWithOutputter(ctx, output.New(&buf, false))
 	issueRemoveCmd.SetContext(ctx)
 	require.NoError(t, issueRemoveCmd.Flags().Set("run-id", "run-1"))
-	require.NoError(t, issueRemoveCmd.Flags().Set("issue-url", issueURL))
+	if issueURL != nil {
+		require.NoError(t, issueRemoveCmd.Flags().Set("issue-url", *issueURL))
+	}
 	t.Cleanup(func() {
 		for _, name := range []string{"run-id", "issue-url"} {
 			flag := issueRemoveCmd.Flags().Lookup(name)
@@ -179,12 +184,12 @@ func runIssueRemove(t *testing.T, issueURL string) (string, []string, error) {
 		issueRemoveCmd.SetContext(context.Background())
 	})
 
-	err = issueRemoveCmd.RunE(issueRemoveCmd, nil)
+	err = issueRemoveCmd.RunE(issueRemoveCmd, args)
 	return buf.String(), paths, err
 }
 
 func TestIssueRemoveCmd_RemovesTheLink(t *testing.T) {
-	out, paths, err := runIssueRemove(t, "https://scylladb.atlassian.net/browse/SCT-1234")
+	out, paths, err := runIssueRemove(t, new("https://scylladb.atlassian.net/browse/SCT-1234"))
 
 	require.NoError(t, err)
 	assert.Equal(t, []string{"/api/v1/issues/get", "/api/v1/issues/delete"}, paths)
@@ -192,9 +197,36 @@ func TestIssueRemoveCmd_RemovesTheLink(t *testing.T) {
 }
 
 func TestIssueRemoveCmd_NotLinked(t *testing.T) {
-	out, paths, err := runIssueRemove(t, "https://scylladb.atlassian.net/browse/SCT-9")
+	out, paths, err := runIssueRemove(t, new("https://scylladb.atlassian.net/browse/SCT-9"))
 
 	require.EqualError(t, err, "issue https://scylladb.atlassian.net/browse/SCT-9 is not linked to run run-1")
 	assert.Equal(t, []string{"/api/v1/issues/get"}, paths)
 	assert.Empty(t, out)
+}
+
+func TestIssueRemoveCmd_RemovesByKey(t *testing.T) {
+	out, paths, err := runIssueRemove(t, nil, "sct-1234")
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"/api/v1/issues/get", "/api/v1/issues/delete"}, paths)
+	assert.JSONEq(t, `[{"deleted": "jira-1"}]`, out)
+}
+
+func TestIssueRemoveCmd_NeedsKeyOrURL(t *testing.T) {
+	tests := []struct {
+		name     string
+		issueURL *string
+		args     []string
+	}{
+		{name: "neither"},
+		{name: "both", issueURL: new("https://scylladb.atlassian.net/browse/SCT-1234"), args: []string{"SCT-1234"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, paths, err := runIssueRemove(t, tt.issueURL, tt.args...)
+
+			require.EqualError(t, err, "give either an issue key or --issue-url")
+			assert.Empty(t, paths)
+		})
+	}
 }

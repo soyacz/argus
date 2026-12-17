@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/scylladb/argus/cli/internal/api"
@@ -40,10 +41,14 @@ func (s *IssueService) Links(ctx context.Context, key string) (models.IssueLinks
 // linkedIssue holds the fields of one row of GET /api/v1/issues/get that
 // [IssueService.Remove] reads.
 type linkedIssue struct {
-	IssueID   string `json:"issue_id"`
-	Subtype   string `json:"subtype"`
-	URL       string `json:"url"`
-	Permalink string `json:"permalink"`
+	IssueID   string      `json:"issue_id"`
+	Subtype   string      `json:"subtype"`
+	URL       string      `json:"url"`
+	Permalink string      `json:"permalink"`
+	Key       string      `json:"key"`
+	Owner     string      `json:"owner"`
+	Repo      string      `json:"repo"`
+	Number    json.Number `json:"number"`
 }
 
 // address is the URL of the issue: the permalink of a Jira issue, the URL of
@@ -55,19 +60,53 @@ func (i linkedIssue) address() string {
 	return i.URL
 }
 
+// keys are the short names of the issue: the key of a Jira issue, and
+// owner/repo#number and repo#number for a GitHub issue.
+func (i linkedIssue) keys() []string {
+	switch i.Subtype {
+	case "jira":
+		return []string{i.Key}
+	case "github":
+		n := i.Number.String()
+		return []string{i.Owner + "/" + i.Repo + "#" + n, i.Repo + "#" + n}
+	}
+	return nil
+}
+
 // Remove removes the issue at issueURL from the run runID and from every SCT
-// event of that run it is attached to. It finds the rows of the run's issues
-// whose address matches issueURL, then sends one delete request for each
-// matching issue ID. A trailing slash on either URL does not change the match.
-// It returns the delete responses in the order of the run's issues, or an
-// error when the issue is not linked to the run. When a delete fails, it
-// returns the responses of the deletes before it with the error.
+// event of that run it is attached to. A trailing slash on either URL does not
+// change the match. See [IssueService.remove] for the results and the errors.
 func (s *IssueService) Remove(ctx context.Context, runID, issueURL string) ([]json.RawMessage, error) {
 	want := normalizeIssueURL(issueURL)
 	if want == "" {
 		return nil, errors.New("the issue URL is empty")
 	}
+	return s.remove(ctx, runID, issueURL, func(issue linkedIssue) bool {
+		return normalizeIssueURL(issue.address()) == want
+	})
+}
 
+// RemoveKey removes the issue with the short name key from the run runID and
+// from every SCT event of that run it is attached to. The key is a Jira key,
+// such as SCT-1234, or a GitHub issue as owner/repo#number or repo#number. The
+// match ignores case. See [IssueService.remove] for the results and the errors.
+func (s *IssueService) RemoveKey(ctx context.Context, runID, key string) ([]json.RawMessage, error) {
+	want := strings.TrimSpace(key)
+	if want == "" {
+		return nil, errors.New("the issue key is empty")
+	}
+	return s.remove(ctx, runID, want, func(issue linkedIssue) bool {
+		return slices.ContainsFunc(issue.keys(), func(k string) bool { return strings.EqualFold(k, want) })
+	})
+}
+
+// remove finds the rows of the run's issues that match, then sends one delete
+// request for each matching issue ID. It returns the delete responses in the
+// order of the run's issues, or an error when no row matches. When a delete
+// fails, it returns the responses of the deletes before it with the error.
+func (s *IssueService) remove(
+	ctx context.Context, runID, issue string, match func(linkedIssue) bool,
+) ([]json.RawMessage, error) {
 	route := fmt.Sprintf("%s?filterKey=run_id&id=%s", api.IssuesGet, url.QueryEscape(runID))
 	req, err := s.client.NewRequest(ctx, "GET", route, nil)
 	if err != nil {
@@ -80,12 +119,12 @@ func (s *IssueService) Remove(ctx context.Context, runID, issueURL string) ([]js
 
 	var results []json.RawMessage
 	deleted := map[string]bool{}
-	for _, issue := range issues {
-		if normalizeIssueURL(issue.address()) != want || deleted[issue.IssueID] {
+	for _, row := range issues {
+		if !match(row) || deleted[row.IssueID] {
 			continue
 		}
-		deleted[issue.IssueID] = true
-		body := map[string]string{"issue_id": issue.IssueID, "run_id": runID}
+		deleted[row.IssueID] = true
+		body := map[string]string{"issue_id": row.IssueID, "run_id": runID}
 		req, err := s.client.NewRequest(ctx, "POST", api.IssueDelete, body)
 		if err != nil {
 			return results, err
@@ -97,7 +136,7 @@ func (s *IssueService) Remove(ctx context.Context, runID, issueURL string) ([]js
 		results = append(results, result)
 	}
 	if results == nil {
-		return nil, fmt.Errorf("issue %s is not linked to run %s", issueURL, runID)
+		return nil, fmt.Errorf("issue %s is not linked to run %s", issue, runID)
 	}
 	return results, nil
 }
