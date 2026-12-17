@@ -98,11 +98,19 @@ that run it is attached to. Give the issue by its key or by its URL, e.g.:
   argus issue remove --run-id <id> scylladb#1234
   argus issue remove --run-id <id> --issue-url https://scylladb.atlassian.net/browse/SCT-1234
 
+--run-id takes a run UUID, or a Jenkins build as <build-id>#<build-number>:
+  argus issue remove --run-id scylla-master/longevity/longevity-10gb-3h-test#412 SCT-1234
+
+A build that ran parallel stages has several runs. The command removes the
+issue from each run of the build that links it, and prints the removed links
+of each run with its run_id.
+
 The key and the URL must match the key and the URL that
 "argus issue list --run-id" shows for the issue. A GitHub key may omit the
-owner. The key ignores case. The command fails when the issue is not linked
-to the run. When a delete fails, the command prints the links it already
-removed.`,
+owner. When such a key matches issues of more than one owner, the command
+removes nothing and lists the full keys. The key ignores case. The command fails when the issue is not linked
+to the run, or to any run of the build. When a delete fails, the command
+prints the links it already removed.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if (len(args) == 1) == cmd.Flags().Changed("issue-url") {
@@ -114,27 +122,44 @@ removed.`,
 		out := OutputterFrom(ctx)
 		log := logging.For(LoggerFrom(ctx), "issue-remove")
 
-		runID, _ := cmd.Flags().GetString("run-id")
+		runRef, _ := cmd.Flags().GetString("run-id")
 		svc := services.NewIssueService(client)
 		var issue string
-		var results []json.RawMessage
-		var err error
+		remove := svc.Remove
 		if len(args) == 1 {
-			issue = args[0]
-			results, err = svc.RemoveKey(ctx, runID, issue)
+			issue, remove = args[0], svc.RemoveKey
 		} else {
 			issue, _ = cmd.Flags().GetString("issue-url")
-			results, err = svc.Remove(ctx, runID, issue)
+		}
+
+		var results any
+		var err error
+		if services.IsBuildRef(runRef) {
+			buildID, number, parseErr := services.ParseBuildRef(runRef)
+			if parseErr != nil {
+				return parseErr
+			}
+			var removals []services.RunRemoval
+			removals, err = svc.RemoveFromBuild(ctx, buildID, number, issue, remove)
+			if len(removals) > 0 {
+				results = removals
+			}
+		} else {
+			var removed []json.RawMessage
+			removed, err = remove(ctx, runRef, issue)
+			if len(removed) > 0 {
+				results = removed
+			}
 		}
 		if err != nil {
-			log.Error().Err(err).Str("run_id", runID).Str("issue", issue).Msg("failed to remove issue link")
-			if len(results) > 0 {
+			log.Error().Err(err).Str("run_id", runRef).Str("issue", issue).Msg("failed to remove issue link")
+			if results != nil {
 				return errors.Join(out.Write(results), err)
 			}
 			return err
 		}
 
-		log.Info().Str("run_id", runID).Str("issue", issue).Msg("issue link removed successfully")
+		log.Info().Str("run_id", runRef).Str("issue", issue).Msg("issue link removed successfully")
 		return out.Write(results)
 	},
 }
@@ -276,7 +301,7 @@ func init() {
 	_ = issueAddCmd.MarkFlagRequired("run-id")
 	_ = issueAddCmd.MarkFlagRequired("issue-url")
 
-	issueRemoveCmd.Flags().String("run-id", "", "Run UUID (required)")
+	issueRemoveCmd.Flags().String("run-id", "", "Run UUID, or <build-id>#<build-number> (required)")
 	issueRemoveCmd.Flags().String("issue-url", "", "URL of the linked issue, in place of the issue key")
 	_ = issueRemoveCmd.MarkFlagRequired("run-id")
 

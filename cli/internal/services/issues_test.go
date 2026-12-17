@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/scylladb/argus/cli/internal/api"
@@ -296,6 +297,37 @@ func TestIssueService_RemoveKey_NotLinked(t *testing.T) {
 	}
 }
 
+func TestIssueService_RemoveKey_SeveralOwners(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/issues/get", func(w http.ResponseWriter, _ *http.Request) {
+		jsonOK(t, w, json.RawMessage(`[
+			{"issue_id": "gh-1", "subtype": "github", "owner": "scylladb", "repo": "scylladb", "number": 42},
+			{"issue_id": "gh-2", "subtype": "github", "owner": "fork", "repo": "scylladb", "number": 42}
+		]`))
+	})
+	var deletes []map[string]string
+	mux.HandleFunc("/api/v1/issues/delete", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		deletes = append(deletes, body)
+		jsonOK(t, w, map[string]string{"deleted": body["issue_id"]})
+	})
+	svc := newIssueSvc(t, mux)
+
+	_, err := svc.RemoveKey(context.Background(), "run-1", "scylladb#42")
+
+	require.EqualError(t, err,
+		"issue scylladb#42 matches several issues of run run-1, give one of: scylladb/scylladb#42, fork/scylladb#42")
+	assert.Empty(t, deletes)
+
+	results, err := svc.RemoveKey(context.Background(), "run-1", "fork/scylladb#42")
+
+	require.NoError(t, err)
+	assert.Len(t, results, 1)
+	assert.Equal(t, []map[string]string{{"issue_id": "gh-2", "run_id": "run-1"}}, deletes)
+}
+
 func TestIssueService_RemoveKey_EmptyKey(t *testing.T) {
 	t.Parallel()
 	for _, key := range []string{"", " "} {
@@ -307,4 +339,121 @@ func TestIssueService_RemoveKey_EmptyKey(t *testing.T) {
 		require.EqualError(t, err, "the issue key is empty")
 		assert.Empty(t, deletes)
 	}
+}
+
+func TestParseBuildRef(t *testing.T) {
+	t.Parallel()
+	buildID, number, err := services.ParseBuildRef("scylla-master/longevity/longevity-10gb-3h-test#412")
+	require.NoError(t, err)
+	assert.Equal(t, "scylla-master/longevity/longevity-10gb-3h-test", buildID)
+	assert.Equal(t, 412, number)
+
+	for _, ref := range []string{"#412", "job#", "job#abc", "job#0", "job#-1", "job"} {
+		_, _, err := services.ParseBuildRef(ref)
+		require.EqualError(t, err, `"`+ref+`" is not a build: write it as <build-id>#<build-number>`, ref)
+	}
+}
+
+func TestIsBuildRef(t *testing.T) {
+	t.Parallel()
+	assert.True(t, services.IsBuildRef("job#412"))
+	assert.False(t, services.IsBuildRef("8a1c0d2e-3f4b-4a5c-8d6e-7f8091a2b3c4"))
+}
+
+// newBuildRemoveMux serves the build job #412 with the runs runIDs. Each run
+// in linked links the Jira issue SCT-1234 as jira-<run>. It records the body
+// of each delete request in deletes.
+func newBuildRemoveMux(t *testing.T, runIDs, linked []string, deletes *[]map[string]string) *http.ServeMux {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/test/rel/job/412", func(w http.ResponseWriter, _ *http.Request) {
+		runs := make([]map[string]string, 0, len(runIDs))
+		for _, id := range runIDs {
+			runs = append(runs, map[string]string{"run_id": id, "plugin_name": "scylla-cluster-tests"})
+		}
+		jsonOK(t, w, map[string]any{"runs": runs, "url": "https://argus/test/rel/job/412"})
+	})
+	mux.HandleFunc("/api/v1/test/rel/job/413", func(w http.ResponseWriter, _ *http.Request) {
+		jsonErr(t, w, "Run not found for rel/job #413")
+	})
+	mux.HandleFunc("/api/v1/issues/get", func(w http.ResponseWriter, r *http.Request) {
+		runID := r.URL.Query().Get("id")
+		rows := []map[string]string{}
+		if slices.Contains(linked, runID) {
+			rows = append(rows, map[string]string{
+				"issue_id": "jira-" + runID, "run_id": runID, "subtype": "jira", "key": "SCT-1234",
+				"permalink": "https://scylladb.atlassian.net/browse/SCT-1234",
+			})
+		}
+		jsonOK(t, w, rows)
+	})
+	mux.HandleFunc("/api/v1/issues/delete", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		*deletes = append(*deletes, body)
+		jsonOK(t, w, map[string]string{"deleted": body["issue_id"]})
+	})
+	return mux
+}
+
+func TestIssueService_RemoveFromBuild(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		runIDs []string
+		linked []string
+	}{
+		{name: "one run", runIDs: []string{"run-1"}, linked: []string{"run-1"}},
+		{name: "some runs link the issue", runIDs: []string{"run-1", "run-2", "run-3"}, linked: []string{"run-1", "run-3"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var deletes []map[string]string
+			svc := newIssueSvc(t, newBuildRemoveMux(t, tt.runIDs, tt.linked, &deletes))
+
+			removals, err := svc.RemoveFromBuild(context.Background(), "rel/job", 412, "SCT-1234", svc.RemoveKey)
+
+			require.NoError(t, err)
+			var wantDeletes []map[string]string
+			var wantRuns []string
+			for _, id := range tt.linked {
+				wantDeletes = append(wantDeletes, map[string]string{"issue_id": "jira-" + id, "run_id": id})
+				wantRuns = append(wantRuns, id)
+			}
+			assert.Equal(t, wantDeletes, deletes)
+			var runs []string
+			for _, r := range removals {
+				runs = append(runs, r.RunID)
+				require.Len(t, r.Removed, 1)
+				assert.JSONEq(t, `{"deleted": "jira-`+r.RunID+`"}`, string(r.Removed[0]))
+			}
+			assert.Equal(t, wantRuns, runs)
+		})
+	}
+}
+
+func TestIssueService_RemoveFromBuild_NotLinked(t *testing.T) {
+	t.Parallel()
+	var deletes []map[string]string
+	svc := newIssueSvc(t, newBuildRemoveMux(t, []string{"run-1", "run-2"}, nil, &deletes))
+
+	removals, err := svc.RemoveFromBuild(context.Background(), "rel/job", 412, "SCT-1234", svc.RemoveKey)
+
+	require.EqualError(t, err, "issue SCT-1234 is not linked to any run of build rel/job #412")
+	assert.Nil(t, removals)
+	assert.Empty(t, deletes)
+}
+
+func TestIssueService_RemoveFromBuild_UnknownBuild(t *testing.T) {
+	t.Parallel()
+	var deletes []map[string]string
+	svc := newIssueSvc(t, newBuildRemoveMux(t, nil, nil, &deletes))
+
+	_, err := svc.RemoveFromBuild(context.Background(), "rel/job", 413, "SCT-1234", svc.RemoveKey)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "resolving build rel/job #413")
+	assert.Contains(t, err.Error(), "Run not found for rel/job #413")
+	assert.Empty(t, deletes)
 }

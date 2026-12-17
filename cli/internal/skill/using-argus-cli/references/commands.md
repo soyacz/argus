@@ -27,5 +27,5 @@ the full flags.
 | Trigger a build (write) | `argus test execute --release R --test T --dry-run`, then without `--dry-run` after a yes |
 | Comment on a run (write) | `argus comment submit --run-id <id> --message <text>` |
 | Link an issue (write) | `argus issue add --run-id <id> --issue-url <url> [--event-id <id>]` |
-| Unlink an issue from a run and its events (write) | `argus issue remove --run-id <id> <key>` or `--issue-url <url>`; key as `issue list` shows it |
+| Unlink an issue from a run and its events (write) | `argus issue remove --run-id <id> <key>` or `--issue-url <url>`; key as `issue list` shows it; `--run-id` also takes `<build-id>#<build-number>` and removes the issue from each run of the build |
 | Server version | `argus api version` |

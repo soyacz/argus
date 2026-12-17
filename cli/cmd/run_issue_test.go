@@ -146,18 +146,29 @@ func TestIssueRemoveCmd(t *testing.T) {
 	require.Error(t, issueRemoveCmd.Args(issueRemoveCmd, []string{"SCT-1", "SCT-2"}))
 }
 
-// runIssueRemove executes `issue remove` with args against a stub API that
-// links one Jira issue to run-1. A nil issueURL leaves --issue-url unset. It
-// returns the output, the request paths and the error.
+// runIssueRemove executes `issue remove --run-id run-1` with args. See
+// runIssueRemoveFrom.
 func runIssueRemove(t *testing.T, issueURL *string, args ...string) (string, []string, error) {
+	t.Helper()
+	return runIssueRemoveFrom(t, "run-1", issueURL, args...)
+}
+
+// runIssueRemoveFrom executes `issue remove --run-id runRef` with args against
+// a stub API that links one Jira issue to run-1 and runs the build rel/job #412
+// as run-1. A nil issueURL leaves --issue-url unset. It returns the output,
+// the request paths and the error.
+func runIssueRemoveFrom(t *testing.T, runRef string, issueURL *string, args ...string) (string, []string, error) {
 	t.Helper()
 	var paths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		paths = append(paths, r.URL.Path)
 		payload := `{"deleted": "jira-1"}`
-		if r.URL.Path == "/api/v1/issues/get" {
+		switch r.URL.Path {
+		case "/api/v1/issues/get":
 			payload = `[{"issue_id": "jira-1", "run_id": "run-1", "subtype": "jira", "key": "SCT-1234",
 				"permalink": "https://scylladb.atlassian.net/browse/SCT-1234"}]`
+		case "/api/v1/test/rel/job/412":
+			payload = `{"runs": [{"run_id": "run-1", "plugin_name": "scylla-cluster-tests"}], "url": ""}`
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status": "ok", "response": ` + payload + `}`))
@@ -171,7 +182,7 @@ func runIssueRemove(t *testing.T, issueURL *string, args ...string) (string, []s
 	ctx = contextWithAPIClient(ctx, client)
 	ctx = contextWithOutputter(ctx, output.New(&buf, false))
 	issueRemoveCmd.SetContext(ctx)
-	require.NoError(t, issueRemoveCmd.Flags().Set("run-id", "run-1"))
+	require.NoError(t, issueRemoveCmd.Flags().Set("run-id", runRef))
 	if issueURL != nil {
 		require.NoError(t, issueRemoveCmd.Flags().Set("issue-url", *issueURL))
 	}
@@ -229,4 +240,19 @@ func TestIssueRemoveCmd_NeedsKeyOrURL(t *testing.T) {
 			assert.Empty(t, paths)
 		})
 	}
+}
+
+func TestIssueRemoveCmd_RemovesFromBuild(t *testing.T) {
+	out, paths, err := runIssueRemoveFrom(t, "rel/job#412", nil, "SCT-1234")
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"/api/v1/test/rel/job/412", "/api/v1/issues/get", "/api/v1/issues/delete"}, paths)
+	assert.JSONEq(t, `[{"run_id": "run-1", "removed": [{"deleted": "jira-1"}]}]`, out)
+}
+
+func TestIssueRemoveCmd_RejectsBadBuild(t *testing.T) {
+	_, paths, err := runIssueRemoveFrom(t, "rel/job#x", nil, "SCT-1234")
+
+	require.EqualError(t, err, `"rel/job#x" is not a build: write it as <build-id>#<build-number>`)
+	assert.Empty(t, paths)
 }

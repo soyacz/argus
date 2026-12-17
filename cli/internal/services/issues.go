@@ -73,6 +73,15 @@ func (i linkedIssue) keys() []string {
 	return nil
 }
 
+// name is the full short name of the issue: the key of a Jira issue,
+// owner/repo#number for a GitHub issue, else its URL.
+func (i linkedIssue) name() string {
+	if keys := i.keys(); len(keys) > 0 {
+		return keys[0]
+	}
+	return i.address()
+}
+
 // Remove removes the issue at issueURL from the run runID and from every SCT
 // event of that run it is attached to. A trailing slash on either URL does not
 // change the match. See [IssueService.remove] for the results and the errors.
@@ -102,8 +111,10 @@ func (s *IssueService) RemoveKey(ctx context.Context, runID, key string) ([]json
 
 // remove finds the rows of the run's issues that match, then sends one delete
 // request for each matching issue ID. It returns the delete responses in the
-// order of the run's issues, or an error when no row matches. When a delete
-// fails, it returns the responses of the deletes before it with the error.
+// order of the run's issues. It returns an error when no row matches, or when
+// the rows name more than one issue, such as repo#number for two owners. When
+// a delete fails, it returns the responses of the deletes before it with the
+// error.
 func (s *IssueService) remove(
 	ctx context.Context, runID, issue string, match func(linkedIssue) bool,
 ) ([]json.RawMessage, error) {
@@ -117,10 +128,22 @@ func (s *IssueService) remove(
 		return nil, err
 	}
 
+	matched := slices.DeleteFunc(issues, func(row linkedIssue) bool { return !match(row) })
+	var names []string
+	for _, row := range matched {
+		if name := row.name(); !slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, name) }) {
+			names = append(names, name)
+		}
+	}
+	if len(names) > 1 {
+		return nil, fmt.Errorf("issue %s matches several issues of run %s, give one of: %s",
+			issue, runID, strings.Join(names, ", "))
+	}
+
 	var results []json.RawMessage
 	deleted := map[string]bool{}
-	for _, row := range issues {
-		if !match(row) || deleted[row.IssueID] {
+	for _, row := range matched {
+		if deleted[row.IssueID] {
 			continue
 		}
 		deleted[row.IssueID] = true
@@ -136,9 +159,58 @@ func (s *IssueService) remove(
 		results = append(results, result)
 	}
 	if results == nil {
-		return nil, fmt.Errorf("issue %s is not linked to run %s", issue, runID)
+		return nil, &NotLinkedError{Issue: issue, RunID: runID}
 	}
 	return results, nil
+}
+
+// NotLinkedError reports that no issue of the run matches the issue.
+type NotLinkedError struct {
+	Issue string
+	RunID string
+}
+
+func (e *NotLinkedError) Error() string {
+	return fmt.Sprintf("issue %s is not linked to run %s", e.Issue, e.RunID)
+}
+
+// RunRemoval holds the delete responses of one run of a build.
+type RunRemoval struct {
+	RunID   string            `json:"run_id"`
+	Removed []json.RawMessage `json:"removed"`
+}
+
+// RemoveFromBuild removes the issue from every run of the build buildID
+// #number that links it. remove is [IssueService.Remove] or
+// [IssueService.RemoveKey]. It returns one [RunRemoval] for each run that lost
+// the link, in the order of the build lookup. It fails when no run links the
+// issue. When a delete fails, it returns the removals before it with the error.
+func (s *IssueService) RemoveFromBuild(
+	ctx context.Context, buildID string, number int, issue string,
+	remove func(ctx context.Context, runID, issue string) ([]json.RawMessage, error),
+) ([]RunRemoval, error) {
+	build, err := RunsOfBuild(ctx, s.client, buildID, number)
+	if err != nil {
+		return nil, err
+	}
+	var removals []RunRemoval
+	for _, run := range build.Runs {
+		results, err := remove(ctx, run.RunID, issue)
+		if len(results) > 0 {
+			removals = append(removals, RunRemoval{RunID: run.RunID, Removed: results})
+		}
+		var notLinked *NotLinkedError
+		if errors.As(err, &notLinked) {
+			continue
+		}
+		if err != nil {
+			return removals, err
+		}
+	}
+	if removals == nil {
+		return nil, fmt.Errorf("issue %s is not linked to any run of build %s #%d", issue, buildID, number)
+	}
+	return removals, nil
 }
 
 func normalizeIssueURL(u string) string {

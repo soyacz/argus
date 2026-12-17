@@ -440,13 +440,9 @@ For additional information use the dedicated subcommands:
 		}
 
 		log.Debug().Str("build_id", buildID).Int("build_number", buildNumber).Msg("resolving the runs of a build")
-		req, err := client.NewRequest(ctx, "GET", fmt.Sprintf(api.TestRunsByBuild, buildID, buildNumber), nil)
+		build, err := services.RunsOfBuild(ctx, client, buildID, buildNumber)
 		if err != nil {
 			return err
-		}
-		build, err := api.DoJSON[models.RunsByBuild](client, req)
-		if err != nil {
-			return fmt.Errorf("resolving build %s #%d: %w", buildID, buildNumber, err)
 		}
 		details := make(models.BuildRunDetails, 0, len(build.Runs))
 		for _, run := range build.Runs {
