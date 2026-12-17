@@ -107,10 +107,11 @@ of each run with its run_id.
 
 The key and the URL must match the key and the URL that
 "argus issue list --run-id" shows for the issue. A GitHub key may omit the
-owner. When such a key matches issues of more than one owner, the command
-removes nothing and lists the full keys. The key ignores case. The command fails when the issue is not linked
-to the run, or to any run of the build. When a delete fails, the command
-prints the links it already removed.`,
+owner. When such a key matches issues of more than one owner, in the run or
+across the runs of the build, the command removes nothing and lists the full
+keys. The key ignores case. The command fails when the issue is not linked to
+the run, or to any run of the build. When a delete fails, the command prints
+the links it already removed.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if (len(args) == 1) == cmd.Flags().Changed("issue-url") {
@@ -123,30 +124,34 @@ prints the links it already removed.`,
 		log := logging.For(LoggerFrom(ctx), "issue-remove")
 
 		runRef, _ := cmd.Flags().GetString("run-id")
-		svc := services.NewIssueService(client)
-		var issue string
-		remove := svc.Remove
-		if len(args) == 1 {
-			issue, remove = args[0], svc.RemoveKey
-		} else {
-			issue, _ = cmd.Flags().GetString("issue-url")
-		}
-
-		var results any
+		var m services.IssueMatch
 		var err error
+		if len(args) == 1 {
+			m, err = services.MatchKey(args[0])
+		} else {
+			issueURL, _ := cmd.Flags().GetString("issue-url")
+			m, err = services.MatchURL(issueURL)
+		}
+		if err != nil {
+			return err
+		}
+		issue := m.Issue
+
+		svc := services.NewIssueService(client)
+		var results any
 		if services.IsBuildRef(runRef) {
 			buildID, number, parseErr := services.ParseBuildRef(runRef)
 			if parseErr != nil {
 				return parseErr
 			}
 			var removals []services.RunRemoval
-			removals, err = svc.RemoveFromBuild(ctx, buildID, number, issue, remove)
+			removals, err = svc.RemoveFromBuild(ctx, buildID, number, m)
 			if len(removals) > 0 {
 				results = removals
 			}
 		} else {
 			var removed []json.RawMessage
-			removed, err = remove(ctx, runRef, issue)
+			removed, err = svc.Remove(ctx, runRef, m)
 			if len(removed) > 0 {
 				results = removed
 			}

@@ -89,6 +89,20 @@ func TestIssueService_Links_RejectedKey(t *testing.T) {
 	assert.Contains(t, err.Error(), "Not an issue key: 'SCT1234'")
 }
 
+func matchURL(t *testing.T, issueURL string) services.IssueMatch {
+	t.Helper()
+	m, err := services.MatchURL(issueURL)
+	require.NoError(t, err)
+	return m
+}
+
+func matchKey(t *testing.T, key string) services.IssueMatch {
+	t.Helper()
+	m, err := services.MatchKey(key)
+	require.NoError(t, err)
+	return m
+}
+
 // runIssuesPayload is the /issues/get response for run-1: one GitHub issue and
 // one Jira issue.
 const runIssuesPayload = `[
@@ -136,7 +150,7 @@ func TestIssueService_Remove(t *testing.T) {
 			var deletes []map[string]string
 			svc := newIssueSvc(t, newRemoveMux(t, &deletes))
 
-			results, err := svc.Remove(context.Background(), "run-1", tt.issueURL)
+			results, err := svc.Remove(context.Background(), "run-1", matchURL(t, tt.issueURL))
 
 			require.NoError(t, err)
 			assert.Equal(t, []map[string]string{{"issue_id": tt.issueID, "run_id": "run-1"}}, deletes)
@@ -151,22 +165,18 @@ func TestIssueService_Remove_NotLinked(t *testing.T) {
 	var deletes []map[string]string
 	svc := newIssueSvc(t, newRemoveMux(t, &deletes))
 
-	_, err := svc.Remove(context.Background(), "run-1", "https://scylladb.atlassian.net/browse/SCT-9")
+	_, err := svc.Remove(context.Background(), "run-1", matchURL(t, "https://scylladb.atlassian.net/browse/SCT-9"))
 
 	require.EqualError(t, err, "issue https://scylladb.atlassian.net/browse/SCT-9 is not linked to run run-1")
 	assert.Empty(t, deletes)
 }
 
-func TestIssueService_Remove_EmptyURL(t *testing.T) {
+func TestMatchURL_Empty(t *testing.T) {
 	t.Parallel()
 	for _, issueURL := range []string{"", " ", "/"} {
-		var deletes []map[string]string
-		svc := newIssueSvc(t, newRemoveMux(t, &deletes))
-
-		_, err := svc.Remove(context.Background(), "run-1", issueURL)
+		_, err := services.MatchURL(issueURL)
 
 		require.EqualError(t, err, "the issue URL is empty")
-		assert.Empty(t, deletes)
 	}
 }
 
@@ -175,7 +185,7 @@ func TestIssueService_Remove_MatchesTheFieldOfTheSubtype(t *testing.T) {
 	var deletes []map[string]string
 	svc := newIssueSvc(t, newRemoveMux(t, &deletes))
 
-	_, err := svc.Remove(context.Background(), "run-1", "https://example.com/jira-url-field")
+	_, err := svc.Remove(context.Background(), "run-1", matchURL(t, "https://example.com/jira-url-field"))
 
 	require.Error(t, err)
 	assert.Empty(t, deletes)
@@ -191,7 +201,7 @@ func TestIssueService_Remove_DeleteFails(t *testing.T) {
 		jsonErr(t, w, "delete failed")
 	})
 
-	_, err := newIssueSvc(t, mux).Remove(context.Background(), "run-1", "https://github.com/scylladb/scylladb/issues/42")
+	_, err := newIssueSvc(t, mux).Remove(context.Background(), "run-1", matchURL(t, "https://github.com/scylladb/scylladb/issues/42"))
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "delete failed")
@@ -216,7 +226,7 @@ func TestIssueService_Remove_PartialFailureKeepsResults(t *testing.T) {
 		jsonOK(t, w, map[string]string{"deleted": body["issue_id"]})
 	})
 
-	results, err := newIssueSvc(t, mux).Remove(context.Background(), "run-1", "https://github.com/scylladb/scylladb/issues/42")
+	results, err := newIssueSvc(t, mux).Remove(context.Background(), "run-1", matchURL(t, "https://github.com/scylladb/scylladb/issues/42"))
 
 	require.Error(t, err)
 	require.Len(t, results, 1)
@@ -246,7 +256,7 @@ func TestIssueService_Remove_EventLinks(t *testing.T) {
 		jsonOK(t, w, map[string]string{"deleted": body["issue_id"]})
 	})
 
-	results, err := newIssueSvc(t, mux).Remove(context.Background(), "run-1", "https://scylladb.atlassian.net/browse/SCT-1234")
+	results, err := newIssueSvc(t, mux).Remove(context.Background(), "run-1", matchURL(t, "https://scylladb.atlassian.net/browse/SCT-1234"))
 
 	require.NoError(t, err)
 	assert.Equal(t, []map[string]string{
@@ -256,7 +266,7 @@ func TestIssueService_Remove_EventLinks(t *testing.T) {
 	assert.Len(t, results, 2)
 }
 
-func TestIssueService_RemoveKey(t *testing.T) {
+func TestIssueService_Remove_ByKey(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		key     string
@@ -274,7 +284,7 @@ func TestIssueService_RemoveKey(t *testing.T) {
 			var deletes []map[string]string
 			svc := newIssueSvc(t, newRemoveMux(t, &deletes))
 
-			results, err := svc.RemoveKey(context.Background(), "run-1", tt.key)
+			results, err := svc.Remove(context.Background(), "run-1", matchKey(t, tt.key))
 
 			require.NoError(t, err)
 			assert.Equal(t, []map[string]string{{"issue_id": tt.issueID, "run_id": "run-1"}}, deletes)
@@ -284,20 +294,20 @@ func TestIssueService_RemoveKey(t *testing.T) {
 	}
 }
 
-func TestIssueService_RemoveKey_NotLinked(t *testing.T) {
+func TestIssueService_Remove_ByKeyNotLinked(t *testing.T) {
 	t.Parallel()
 	for _, key := range []string{"SCT-9", "scylladb#4", "other/scylladb#42", "https://scylladb.atlassian.net/browse/SCT-1234"} {
 		var deletes []map[string]string
 		svc := newIssueSvc(t, newRemoveMux(t, &deletes))
 
-		_, err := svc.RemoveKey(context.Background(), "run-1", key)
+		_, err := svc.Remove(context.Background(), "run-1", matchKey(t, key))
 
 		require.EqualError(t, err, "issue "+key+" is not linked to run run-1")
 		assert.Empty(t, deletes)
 	}
 }
 
-func TestIssueService_RemoveKey_SeveralOwners(t *testing.T) {
+func TestIssueService_Remove_ByKeySeveralOwners(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/issues/get", func(w http.ResponseWriter, _ *http.Request) {
@@ -315,29 +325,25 @@ func TestIssueService_RemoveKey_SeveralOwners(t *testing.T) {
 	})
 	svc := newIssueSvc(t, mux)
 
-	_, err := svc.RemoveKey(context.Background(), "run-1", "scylladb#42")
+	_, err := svc.Remove(context.Background(), "run-1", matchKey(t, "scylladb#42"))
 
 	require.EqualError(t, err,
 		"issue scylladb#42 matches several issues of run run-1, give one of: scylladb/scylladb#42, fork/scylladb#42")
 	assert.Empty(t, deletes)
 
-	results, err := svc.RemoveKey(context.Background(), "run-1", "fork/scylladb#42")
+	results, err := svc.Remove(context.Background(), "run-1", matchKey(t, "fork/scylladb#42"))
 
 	require.NoError(t, err)
 	assert.Len(t, results, 1)
 	assert.Equal(t, []map[string]string{{"issue_id": "gh-2", "run_id": "run-1"}}, deletes)
 }
 
-func TestIssueService_RemoveKey_EmptyKey(t *testing.T) {
+func TestMatchKey_Empty(t *testing.T) {
 	t.Parallel()
 	for _, key := range []string{"", " "} {
-		var deletes []map[string]string
-		svc := newIssueSvc(t, newRemoveMux(t, &deletes))
-
-		_, err := svc.RemoveKey(context.Background(), "run-1", key)
+		_, err := services.MatchKey(key)
 
 		require.EqualError(t, err, "the issue key is empty")
-		assert.Empty(t, deletes)
 	}
 }
 
@@ -412,7 +418,7 @@ func TestIssueService_RemoveFromBuild(t *testing.T) {
 			var deletes []map[string]string
 			svc := newIssueSvc(t, newBuildRemoveMux(t, tt.runIDs, tt.linked, &deletes))
 
-			removals, err := svc.RemoveFromBuild(context.Background(), "rel/job", 412, "SCT-1234", svc.RemoveKey)
+			removals, err := svc.RemoveFromBuild(context.Background(), "rel/job", 412, matchKey(t, "SCT-1234"))
 
 			require.NoError(t, err)
 			var wantDeletes []map[string]string
@@ -438,7 +444,7 @@ func TestIssueService_RemoveFromBuild_NotLinked(t *testing.T) {
 	var deletes []map[string]string
 	svc := newIssueSvc(t, newBuildRemoveMux(t, []string{"run-1", "run-2"}, nil, &deletes))
 
-	removals, err := svc.RemoveFromBuild(context.Background(), "rel/job", 412, "SCT-1234", svc.RemoveKey)
+	removals, err := svc.RemoveFromBuild(context.Background(), "rel/job", 412, matchKey(t, "SCT-1234"))
 
 	require.EqualError(t, err, "issue SCT-1234 is not linked to any run of build rel/job #412")
 	assert.Nil(t, removals)
@@ -450,10 +456,40 @@ func TestIssueService_RemoveFromBuild_UnknownBuild(t *testing.T) {
 	var deletes []map[string]string
 	svc := newIssueSvc(t, newBuildRemoveMux(t, nil, nil, &deletes))
 
-	_, err := svc.RemoveFromBuild(context.Background(), "rel/job", 413, "SCT-1234", svc.RemoveKey)
+	_, err := svc.RemoveFromBuild(context.Background(), "rel/job", 413, matchKey(t, "SCT-1234"))
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "resolving build rel/job #413")
 	assert.Contains(t, err.Error(), "Run not found for rel/job #413")
 	assert.Empty(t, deletes)
+}
+
+func TestIssueService_RemoveFromBuild_SeveralOwnersAcrossRuns(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/test/rel/job/412", func(w http.ResponseWriter, _ *http.Request) {
+		jsonOK(t, w, json.RawMessage(`{"runs": [
+			{"run_id": "run-1", "plugin_name": "scylla-cluster-tests"},
+			{"run_id": "run-2", "plugin_name": "scylla-cluster-tests"}
+		], "url": ""}`))
+	})
+	mux.HandleFunc("/api/v1/issues/get", func(w http.ResponseWriter, r *http.Request) {
+		owner := map[string]string{"run-1": "scylladb", "run-2": "fork"}[r.URL.Query().Get("id")]
+		jsonOK(t, w, []map[string]any{
+			{"issue_id": "gh-" + owner, "subtype": "github", "owner": owner, "repo": "scylladb", "number": 42},
+		})
+	})
+	var deletes int
+	mux.HandleFunc("/api/v1/issues/delete", func(w http.ResponseWriter, _ *http.Request) {
+		deletes++
+		jsonOK(t, w, map[string]string{})
+	})
+	svc := newIssueSvc(t, mux)
+
+	removals, err := svc.RemoveFromBuild(context.Background(), "rel/job", 412, matchKey(t, "scylladb#42"))
+
+	require.EqualError(t, err,
+		"issue scylladb#42 matches several issues of build rel/job #412, give one of: scylladb/scylladb#42, fork/scylladb#42")
+	assert.Nil(t, removals)
+	assert.Zero(t, deletes)
 }

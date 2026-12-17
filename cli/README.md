@@ -366,7 +366,7 @@ argus issue remove --run-id <run-id> --issue-url https://scylladb.atlassian.net/
 argus issue remove --run-id scylla-master/longevity/longevity-10gb-3h-test#412 SCT-1234
 ```
 
-`--run-id` takes a run UUID, or a Jenkins build as `<build-id>#<build-number>`. Give the key or the URL that `argus issue list --run-id <run-id>` shows. A GitHub key may omit the owner. When such a key matches issues of more than one owner, the command removes nothing and lists the full keys. The key may be given in any case.
+`--run-id` takes a run UUID, or a Jenkins build as `<build-id>#<build-number>`. Give the key or the URL that `argus issue list --run-id <run-id>` shows. A GitHub key may omit the owner. When such a key matches issues of more than one owner, in the run or across the runs of the build, the command removes nothing and lists the full keys. The key may be given in any case.
 
 For a run UUID, the command prints the response of each removed link. For a build, it removes the issue from each run of the build that links it. It prints one entry for each of these runs: the `run_id` and the `removed` responses. The command exits with an error when the issue is not linked to the run, or to any run of the build.
 
